@@ -73,6 +73,8 @@ class InstagramPostDownloader:
         else:
             title = f"🖼️ Фото: {caption_preview}" if caption_preview else "🖼️ Фото"
 
+        content_type = "instagram_reel" if post.is_video else "instagram_post"
+
         return VideoMetadata(
             title=title,
             description=post.caption,
@@ -80,7 +82,7 @@ class InstagramPostDownloader:
             duration=float(post.video_duration) if getattr(post, "video_duration", None) else None,
             uploader=f"@{post.owner_username}" if post.owner_username else None,
             platform="Instagram",
-            content_type="instagram_post",
+            content_type=content_type,
             webpage_url=f"https://www.instagram.com/p/{shortcode}/",
         )
 
@@ -137,6 +139,7 @@ class InstagramPostDownloader:
             download_comments=False,
             save_metadata=False,
             compress_json=False,
+            sleep=False,
         )
         if self.settings.proxy_url:
             proxies = {"http": self.settings.proxy_url, "https": self.settings.proxy_url}
@@ -156,7 +159,7 @@ class InstagramPostDownloader:
                 import http.cookiejar
                 cj = http.cookiejar.MozillaCookieJar(str(self.settings.ytdlp_cookies_path))
                 cj.load(ignore_discard=True, ignore_expires=True)
-                loader.context._session.cookies = cj
+                loader.context._session.cookies.update(cj)
                 logger.info("Loaded Instagram cookies from %s into Instaloader", self.settings.ytdlp_cookies_path)
             except Exception as exc:
                 logger.warning("Failed to load cookies into Instaloader: %s", exc)
@@ -173,7 +176,13 @@ def _extract_shortcode(url: str) -> str:
 
 
 def _download_file(url: str, target: Path, proxies: dict[str, str] | None) -> None:
-    resp = requests.get(url, proxies=proxies, timeout=30)
-    resp.raise_for_status()
-    with open(target, "wb") as f:
-        f.write(resp.content)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Referer": "https://www.instagram.com/",
+    }
+    with requests.get(url, headers=headers, proxies=proxies, stream=True, timeout=30) as resp:
+        resp.raise_for_status()
+        with open(target, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=65536):
+                if chunk:
+                    f.write(chunk)
