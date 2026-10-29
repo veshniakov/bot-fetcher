@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from app.config import Settings
 from downloader.base import DownloadError, MetadataError, UnsupportedUrlError
+from utils.instagram_patch import apply_instagram_patches
 from video.metadata import VideoMetadata, metadata_from_ytdlp
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,7 @@ class YtDlpDownloader:
         allow_playlist: bool = False,
     ) -> dict[str, Any]:
         import yt_dlp
+        apply_instagram_patches()
 
         options = self._options(
             download=download,

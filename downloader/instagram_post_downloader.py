@@ -126,6 +126,9 @@ class InstagramPostDownloader:
 
     def _init_loader(self):
         import instaloader
+        from utils.instagram_patch import apply_instagram_patches
+
+        apply_instagram_patches()
 
         loader = instaloader.Instaloader(
             quiet=True,
@@ -139,12 +142,24 @@ class InstagramPostDownloader:
             proxies = {"http": self.settings.proxy_url, "https": self.settings.proxy_url}
             loader.context._session.proxies = proxies
 
+        session_loaded = False
         if self.settings.instagram_session_path.exists():
             username = self.settings.instagram_username or "session"
             try:
                 loader.load_session_from_file(username, str(self.settings.instagram_session_path))
+                session_loaded = True
             except Exception:
                 logger.warning("Could not load Instagram session file")
+
+        if not session_loaded and getattr(self.settings, "ytdlp_cookies_path", None) and self.settings.ytdlp_cookies_path.exists():
+            try:
+                import http.cookiejar
+                cj = http.cookiejar.MozillaCookieJar(str(self.settings.ytdlp_cookies_path))
+                cj.load(ignore_discard=True, ignore_expires=True)
+                loader.context._session.cookies = cj
+                logger.info("Loaded Instagram cookies from %s into Instaloader", self.settings.ytdlp_cookies_path)
+            except Exception as exc:
+                logger.warning("Failed to load cookies into Instaloader: %s", exc)
 
         return loader
 

@@ -17,6 +17,7 @@ from app.tasks import PendingTaskStore
 from app.user_settings import UserSettingsManager
 from storage.cleanup import cleanup_old_work_files, cleanup_pending_tasks_loop
 from storage.paths import ensure_data_dirs
+from utils.instagram_patch import apply_instagram_patches
 from utils.logging import setup_logging
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ async def main() -> None:
 
     ensure_data_dirs(settings)
     cleanup_old_work_files(settings)
+    apply_instagram_patches()
 
     session = None
     if settings.telegram_api_base_url:
