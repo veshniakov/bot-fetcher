@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import http.client
 import logging
 from typing import Any
+
+# Prevent http.client.HTTPException: got more than 100 headers on Instagram responses
+http.client._MAXHEADERS = 1000
 
 logger = logging.getLogger(__name__)
 
