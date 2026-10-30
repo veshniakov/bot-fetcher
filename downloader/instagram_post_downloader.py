@@ -4,7 +4,9 @@ import asyncio
 import logging
 import os
 import re
+import time
 from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import requests
@@ -38,10 +40,15 @@ class InstagramPostDownloader:
             logger.exception("Instagram Post metadata extraction failed")
             raise MetadataError("Failed to extract Instagram Post metadata") from exc
 
-    async def download(self, url: str, work_dir: Path) -> list[Path]:
+    async def download(
+        self,
+        url: str,
+        work_dir: Path,
+        progress_hook: Callable[[dict[str, Any]], None] | None = None,
+    ) -> list[Path]:
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
-            return await asyncio.to_thread(self._download_sync, url, work_dir)
+            return await asyncio.to_thread(self._download_sync, url, work_dir, progress_hook)
         except (InstagramAuthError, DownloadError):
             raise
         except Exception as exc:
@@ -86,7 +93,12 @@ class InstagramPostDownloader:
             webpage_url=f"https://www.instagram.com/p/{shortcode}/",
         )
 
-    def _download_sync(self, url: str, work_dir: Path) -> list[Path]:
+    def _download_sync(
+        self,
+        url: str,
+        work_dir: Path,
+        progress_hook: Callable[[dict[str, Any]], None] | None = None,
+    ) -> list[Path]:
         shortcode = _extract_shortcode(url)
         loader = self._init_loader()
 
@@ -104,21 +116,23 @@ class InstagramPostDownloader:
         downloaded: list[Path] = []
 
         if post.typename == "GraphSidecar":
-            for idx, node in enumerate(post.get_sidecar_nodes()):
+            nodes = list(post.get_sidecar_nodes())
+            total_nodes = min(len(nodes), 10)
+            for idx, node in enumerate(nodes):
                 if idx >= 10:
                     break  # Telegram limit for media group is 10 items
                 ext = ".mp4" if node.is_video else ".jpg"
                 media_url = node.video_url if node.is_video else node.display_url
                 target_file = work_dir / f"{idx:02d}{ext}"
-                _download_file(media_url, target_file, proxies)
+                _download_file(media_url, target_file, proxies, progress_hook)
                 downloaded.append(target_file)
         elif post.is_video:
             target_file = work_dir / "00.mp4"
-            _download_file(post.video_url, target_file, proxies)
+            _download_file(post.video_url, target_file, proxies, progress_hook)
             downloaded.append(target_file)
         else:
             target_file = work_dir / "00.jpg"
-            _download_file(post.url, target_file, proxies)
+            _download_file(post.url, target_file, proxies, progress_hook)
             downloaded.append(target_file)
 
         if not downloaded:
@@ -175,14 +189,36 @@ def _extract_shortcode(url: str) -> str:
     return match.group(1)
 
 
-def _download_file(url: str, target: Path, proxies: dict[str, str] | None) -> None:
+def _download_file(
+    url: str,
+    target: Path,
+    proxies: dict[str, str] | None,
+    progress_hook: Callable[[dict[str, Any]], None] | None = None,
+) -> None:
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Referer": "https://www.instagram.com/",
     }
     with requests.get(url, headers=headers, proxies=proxies, stream=True, timeout=30) as resp:
         resp.raise_for_status()
+        total = int(resp.headers.get("content-length") or 0)
+        downloaded = 0
+        t0 = time.time()
         with open(target, "wb") as f:
             for chunk in resp.iter_content(chunk_size=65536):
                 if chunk:
                     f.write(chunk)
+                    downloaded += len(chunk)
+                    if progress_hook:
+                        elapsed = time.time() - t0
+                        speed = downloaded / elapsed if elapsed > 0 else None
+                        eta = int((total - downloaded) / speed) if (speed and total > downloaded) else None
+                        progress_hook({
+                            "status": "downloading",
+                            "downloaded_bytes": downloaded,
+                            "total_bytes": total,
+                            "speed": speed,
+                            "eta": eta,
+                        })
+    if progress_hook:
+        progress_hook({"status": "finished"})

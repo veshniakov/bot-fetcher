@@ -20,16 +20,17 @@ def render_progress_bar(percent: float, length: int = 10) -> str:
 
 
 class DownloadProgressReporter:
-    def __init__(self, message: Message, update_interval: float = 2.5) -> None:
+    def __init__(self, message: Message, update_interval: float = 1.5) -> None:
         self.message = message
         self.update_interval = update_interval
         self._latest_data: dict[str, Any] | None = None
         self._last_rendered_text: str = ""
+        self._last_edit_time: float = 0.0
         self._running = False
         self._task: asyncio.Task[None] | None = None
 
     def ytdlp_hook(self, d: dict[str, Any]) -> None:
-        """Синхронный хук для передачи в yt-dlp progress_hooks."""
+        """Синхронный хук для передачи в yt-dlp progress_hooks и других загрузчиков."""
         status = d.get("status")
         if status == "downloading":
             downloaded = d.get("downloaded_bytes") or 0
@@ -55,6 +56,7 @@ class DownloadProgressReporter:
 
     async def start(self) -> None:
         self._running = True
+        self._last_edit_time = 0.0
         self._task = asyncio.create_task(self._update_loop())
 
     async def stop(self) -> None:
@@ -70,34 +72,31 @@ class DownloadProgressReporter:
     async def set_sending_status(self) -> None:
         """Обновляет статус перед отправкой файла в чат."""
         try:
-            await self.message.edit_text("📤 <b>Отправка видео в Telegram...</b>")
+            await self.message.edit_text("📤 <b>Отправка в Telegram...</b>")
         except Exception:
             pass
 
     async def _update_loop(self) -> None:
         while self._running:
-            await asyncio.sleep(self.update_interval)
-            if not self._running:
-                break
-            if not self._latest_data:
-                continue
+            now = time.time()
+            # Первый рендер делаем немедленно, последующие - с интервалом update_interval
+            if self._latest_data and (self._last_edit_time == 0.0 or now - self._last_edit_time >= self.update_interval):
+                text = self._build_status_text(self._latest_data)
+                if text and text != self._last_rendered_text:
+                    try:
+                        await self.message.edit_text(text)
+                        self._last_rendered_text = text
+                        self._last_edit_time = time.time()
+                    except TelegramRetryAfter as exc:
+                        await asyncio.sleep(exc.retry_after)
+                        self._last_edit_time = time.time()
+                    except TelegramBadRequest as exc:
+                        if "message is not modified" not in str(exc).lower():
+                            logger.debug("Failed to update progress: %s", exc)
+                    except Exception:
+                        logger.debug("Error updating progress message", exc_info=True)
 
-            text = self._build_status_text(self._latest_data)
-            if not text or text == self._last_rendered_text:
-                continue
-
-            try:
-                await self.message.edit_text(text)
-                self._last_rendered_text = text
-            except TelegramRetryAfter as exc:
-                await asyncio.sleep(exc.retry_after)
-            except TelegramBadRequest as exc:
-                # Текст не изменился или сообщение удалено
-                if "message is not modified" in str(exc).lower():
-                    continue
-                logger.debug("Failed to update progress: %s", exc)
-            except Exception:
-                logger.debug("Error updating progress message", exc_info=True)
+            await asyncio.sleep(0.3)
 
     def _build_status_text(self, data: dict[str, Any]) -> str | None:
         if data.get("status") == "finished":

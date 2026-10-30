@@ -389,42 +389,54 @@ async def _execute_download_flow(
 
         try:
             if target == "audio":
-                if task.platform == "Instagram" and task.content_type in {"instagram_post", "instagram_reel"}:
-                    if status_message:
-                        await _safe_edit_text(status_message, "⏳ <b>Скачиваю аудио из Instagram...</b>")
-                    post_dl = InstagramPostDownloader(settings)
-                    media_files = await post_dl.download(task.url, work_dir)
-                    if not media_files:
-                        raise DownloadError("No media downloaded for audio extraction")
-                    video_file = media_files[0]
-                    audio_path = work_dir / f"{video_file.stem}.mp3"
-                    cmd = [
-                        "ffmpeg",
-                        "-y",
-                        "-i",
-                        str(video_file),
-                        "-vn",
-                        "-c:a",
-                        "libmp3lame",
-                        "-q:a",
-                        "2",
-                        str(audio_path),
-                    ]
-                    proc = await asyncio.create_subprocess_exec(
-                        *cmd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                    )
-                    await proc.communicate()
-                    if not audio_path.exists():
-                        raise DownloadError("Failed to extract audio from Instagram video")
-                else:
-                    downloader = YtDlpDownloader(settings, task.platform, task.content_type)
+                downloader = YtDlpDownloader(settings, task.platform, task.content_type)
+                try:
                     audio_path = await downloader.download_audio(
                         task.url,
                         work_dir,
                         progress_hook=reporter.ytdlp_hook if reporter else None,
                     )
+                except Exception as audio_exc:
+                    if task.platform == "Instagram":
+                        logger.warning(
+                            "yt-dlp audio download failed on Instagram (%s), falling back to InstagramPostDownloader + ffmpeg",
+                            audio_exc,
+                        )
+                        if status_message:
+                            await _safe_edit_text(status_message, "⏳ <b>Скачиваю аудио из Instagram...</b>")
+                        post_dl = InstagramPostDownloader(settings)
+                        media_files = await post_dl.download(
+                            task.url,
+                            work_dir,
+                            progress_hook=reporter.ytdlp_hook if reporter else None,
+                        )
+                        if not media_files:
+                            raise DownloadError("No media downloaded for audio extraction")
+                        video_file = media_files[0]
+                        audio_path = work_dir / f"{video_file.stem}.mp3"
+                        cmd = [
+                            "ffmpeg",
+                            "-y",
+                            "-i",
+                            str(video_file),
+                            "-vn",
+                            "-c:a",
+                            "libmp3lame",
+                            "-q:a",
+                            "2",
+                            str(audio_path),
+                        ]
+                        proc = await asyncio.create_subprocess_exec(
+                            *cmd,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        await proc.communicate()
+                        if not audio_path.exists():
+                            raise DownloadError("Failed to extract audio from Instagram video")
+                    else:
+                        raise
+
                 if reporter:
                     await reporter.stop()
                 if status_message:
@@ -445,12 +457,15 @@ async def _execute_download_flow(
                 return
 
             # Скачивание медиа (видео / публикация / альбом)
-            if task.platform == "Instagram" and task.content_type in {"instagram_post", "instagram_reel"}:
+            if task.content_type == "instagram_post":
                 if status_message:
-                    msg = "⏳ <b>Скачиваю видео из Instagram...</b>" if task.content_type == "instagram_reel" else "⏳ <b>Скачиваю публикацию Instagram...</b>"
-                    await _safe_edit_text(status_message, msg)
+                    await _safe_edit_text(status_message, "⏳ <b>Скачиваю публикацию Instagram...</b>")
                 post_dl = InstagramPostDownloader(settings)
-                all_media = await post_dl.download(task.url, work_dir)
+                all_media = await post_dl.download(
+                    task.url,
+                    work_dir,
+                    progress_hook=reporter.ytdlp_hook if reporter else None,
+                )
                 if reporter:
                     await reporter.stop()
             else:
@@ -475,7 +490,11 @@ async def _execute_download_flow(
                         if status_message:
                             await _safe_edit_text(status_message, "⏳ <b>Скачиваю публикацию Instagram...</b>")
                         post_dl = InstagramPostDownloader(settings)
-                        all_media = await post_dl.download(task.url, work_dir)
+                        all_media = await post_dl.download(
+                            task.url,
+                            work_dir,
+                            progress_hook=reporter.ytdlp_hook if reporter else None,
+                        )
                         if reporter:
                             await reporter.stop()
                     else:
@@ -585,7 +604,7 @@ async def _show_stats(message: Message, stats: StatsManager, store: PendingTaskS
 def _downloader_for_task(settings: Settings, task: PendingTask):
     if task.content_type == "instagram_story":
         return InstagramStoryDownloader(settings)
-    if task.platform == "Instagram" and task.content_type in {"instagram_post", "instagram_reel"}:
+    if task.content_type == "instagram_post":
         return InstagramPostDownloader(settings)
     return YtDlpDownloader(settings, task.platform, task.content_type)
 
