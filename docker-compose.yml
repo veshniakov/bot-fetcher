@@ -13,12 +13,18 @@ services:
     volumes:
       - ./data:/data
 
+  bgutil-provider:
+    image: brainicism/bgutil-ytdlp-pot-provider:latest
+    container_name: bgutil-provider
+    restart: unless-stopped
+
   bot:
     build: .
     container_name: telegram-video-fetcher-bot
     restart: unless-stopped
     depends_on:
       - telegram-bot-api
+      - bgutil-provider
     env_file:
       - .env
     volumes:

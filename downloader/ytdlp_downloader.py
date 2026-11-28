@@ -230,15 +230,11 @@ class YtDlpDownloader:
             "concurrent_fragment_downloads": 4,
             "socket_timeout": 30,
             "geo_bypass": True,
+            "remote_components": ["ejs:github"],
         }
 
         if self.platform == "YouTube":
-            options["extractor_args"] = {
-                "youtube": {
-                    "player_client": ["android", "ios", "mweb"],
-                    "player_skip": ["webpage", "configs"],
-                }
-            }
+            options["extractor_args"] = _youtube_extractor_args()
 
         if getattr(self.settings, "proxy_url", None):
             options["proxy"] = self.settings.proxy_url
@@ -298,6 +294,7 @@ class YtDlpDownloader:
             "concurrent_fragment_downloads": 4,
             "socket_timeout": 30,
             "geo_bypass": True,
+            "remote_components": ["ejs:github"],
             "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
             "format": "bestaudio/best",
             "postprocessors": [
@@ -314,12 +311,7 @@ class YtDlpDownloader:
         }
 
         if self.platform == "YouTube":
-            options["extractor_args"] = {
-                "youtube": {
-                    "player_client": ["android", "ios", "mweb"],
-                    "player_skip": ["webpage", "configs"],
-                }
-            }
+            options["extractor_args"] = _youtube_extractor_args()
 
         if getattr(self.settings, "proxy_url", None):
             options["proxy"] = self.settings.proxy_url
@@ -375,3 +367,11 @@ def _long_side_limit(max_height: int) -> int:
     if max_height >= 720:
         return 1920 if max_height >= 1080 else 1280
     return max(320, (max_height * 16 + 8) // 9)
+
+def _youtube_extractor_args() -> dict[str, dict[str, list[str]]]:
+    """Return YouTube extractor args with bgutil PO Token HTTP provider."""
+    return {
+        "youtubepot-bgutilhttp": {
+            "base_url": ["http://bgutil-provider:4416"],
+        },
+    }
