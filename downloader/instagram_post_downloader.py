@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 import requests
+from curl_cffi import requests as cffi_requests
 
 from app.config import Settings
 from downloader.base import DownloadError, InstagramAuthError, MetadataError, UnsupportedUrlError
@@ -18,6 +21,32 @@ from video.metadata import VideoMetadata
 logger = logging.getLogger(__name__)
 
 SHORTCODE_RE = re.compile(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)", re.IGNORECASE)
+CONTEXT_JSON_RE = re.compile(r'"contextJSON":"((?:\\.|[^"\\])*)"')
+
+
+@dataclass(frozen=True)
+class _MediaItem:
+    url: str
+    is_video: bool
+
+
+@dataclass(frozen=True)
+class _ParsedPost:
+    shortcode: str
+    typename: str
+    owner_username: str | None
+    caption: str | None
+    thumbnail_url: str | None
+    video_duration: float | None
+    items: list[_MediaItem]
+
+    @property
+    def is_carousel(self) -> bool:
+        return self.typename == "GraphSidecar" or len(self.items) > 1
+
+    @property
+    def is_video(self) -> bool:
+        return len(self.items) == 1 and self.items[0].is_video
 
 
 class InstagramPostDownloader:
@@ -28,8 +57,8 @@ class InstagramPostDownloader:
             os.environ["https_proxy"] = self.settings.proxy_url
             os.environ["HTTP_PROXY"] = self.settings.proxy_url
             os.environ["HTTPS_PROXY"] = self.settings.proxy_url
-            os.environ["no_proxy"] = "telegram-bot-api,localhost,127.0.0.1,172.16.0.0/12,192.168.0.0/16"
-            os.environ["NO_PROXY"] = "telegram-bot-api,localhost,127.0.0.1,172.16.0.0/12,192.168.0.0/16"
+            os.environ["no_proxy"] = "telegram-bot-api,bgutil-provider,localhost,127.0.0.1,172.16.0.0/12,192.168.0.0/16"
+            os.environ["NO_PROXY"] = "telegram-bot-api,bgutil-provider,localhost,127.0.0.1,172.16.0.0/12,192.168.0.0/16"
 
     async def get_metadata(self, url: str) -> VideoMetadata:
         try:
@@ -57,24 +86,19 @@ class InstagramPostDownloader:
 
     def _get_metadata_sync(self, url: str) -> VideoMetadata:
         shortcode = _extract_shortcode(url)
-        loader = self._init_loader()
+        post = self._fetch_post(shortcode)
 
-        try:
-            import instaloader
-            post = instaloader.Post.from_shortcode(loader.context, shortcode)
-        except Exception as exc:
-            logger.warning("Instaloader failed to fetch post %s: %s", shortcode, exc)
-            raise MetadataError("Failed to fetch Instagram Post") from exc
-
-        is_carousel = (post.typename == "GraphSidecar")
-        media_count = post.mediacount if is_carousel else 1
-
+        media_count = len(post.items)
         caption_preview = (post.caption or "").strip().replace("\n", " ")
         if len(caption_preview) > 80:
             caption_preview = caption_preview[:77] + "..."
 
-        if is_carousel:
-            title = f"📸 Альбом ({media_count} медиа): {caption_preview}" if caption_preview else f"📸 Альбом ({media_count} медиа)"
+        if post.is_carousel:
+            title = (
+                f"📸 Альбом ({media_count} медиа): {caption_preview}"
+                if caption_preview
+                else f"📸 Альбом ({media_count} медиа)"
+            )
         elif post.is_video:
             title = f"🎬 Видео: {caption_preview}" if caption_preview else "🎬 Видео"
         else:
@@ -85,8 +109,8 @@ class InstagramPostDownloader:
         return VideoMetadata(
             title=title,
             description=post.caption,
-            thumbnail=post.url,
-            duration=float(post.video_duration) if getattr(post, "video_duration", None) else None,
+            thumbnail=post.thumbnail_url,
+            duration=post.video_duration,
             uploader=f"@{post.owner_username}" if post.owner_username else None,
             platform="Instagram",
             content_type=content_type,
@@ -100,45 +124,134 @@ class InstagramPostDownloader:
         progress_hook: Callable[[dict[str, Any]], None] | None = None,
     ) -> list[Path]:
         shortcode = _extract_shortcode(url)
-        loader = self._init_loader()
-
         try:
-            import instaloader
-            post = instaloader.Post.from_shortcode(loader.context, shortcode)
-        except Exception as exc:
-            logger.warning("Instaloader failed to fetch post %s: %s", shortcode, exc)
+            post = self._fetch_post(shortcode)
+        except MetadataError as exc:
             raise DownloadError("Failed to fetch Instagram Post") from exc
 
-        proxies = None
-        if self.settings.proxy_url:
-            proxies = {"http": self.settings.proxy_url, "https": self.settings.proxy_url}
-
+        proxies = self._proxies()
         downloaded: list[Path] = []
 
-        if post.typename == "GraphSidecar":
-            nodes = list(post.get_sidecar_nodes())
-            total_nodes = min(len(nodes), 10)
-            for idx, node in enumerate(nodes):
-                if idx >= 10:
-                    break  # Telegram limit for media group is 10 items
-                ext = ".mp4" if node.is_video else ".jpg"
-                media_url = node.video_url if node.is_video else node.display_url
-                target_file = work_dir / f"{idx:02d}{ext}"
-                _download_file(media_url, target_file, proxies, progress_hook)
-                downloaded.append(target_file)
-        elif post.is_video:
-            target_file = work_dir / "00.mp4"
-            _download_file(post.video_url, target_file, proxies, progress_hook)
-            downloaded.append(target_file)
-        else:
-            target_file = work_dir / "00.jpg"
-            _download_file(post.url, target_file, proxies, progress_hook)
+        for idx, item in enumerate(post.items[:10]):  # Telegram media group limit is 10
+            ext = ".mp4" if item.is_video else ".jpg"
+            target_file = work_dir / f"{idx:02d}{ext}"
+            _download_file(item.url, target_file, proxies, progress_hook)
             downloaded.append(target_file)
 
         if not downloaded:
             raise DownloadError("No media files were downloaded")
 
         return downloaded
+
+    def _proxies(self) -> dict[str, str] | None:
+        if self.settings.proxy_url:
+            return {"http": self.settings.proxy_url, "https": self.settings.proxy_url}
+        return None
+
+    def _fetch_post(self, shortcode: str) -> _ParsedPost:
+        # 1. Primary: embed/captioned endpoint via curl_cffi (immune to GraphQL rate limits on WARP/VPS IPs)
+        try:
+            return self._fetch_via_embed(shortcode)
+        except Exception as embed_exc:
+            logger.warning("Instagram embed extraction failed for %s (%s), falling back to Instaloader", shortcode, embed_exc)
+
+        # 2. Fallback: Instaloader GraphQL
+        try:
+            return self._fetch_via_instaloader(shortcode)
+        except Exception as il_exc:
+            logger.warning("Instaloader failed to fetch post %s: %s", shortcode, il_exc)
+            raise MetadataError("Failed to fetch Instagram Post") from il_exc
+
+    def _fetch_via_embed(self, shortcode: str) -> _ParsedPost:
+        session = cffi_requests.Session(impersonate="chrome", proxies=self._proxies())
+        resp = session.get(
+            f"https://www.instagram.com/p/{shortcode}/embed/captioned/",
+            timeout=15,
+        )
+        resp.raise_for_status()
+
+        match = CONTEXT_JSON_RE.search(resp.text)
+        if not match:
+            raise MetadataError("Instagram embed contextJSON not found")
+
+        raw_json_str = json.loads('"' + match.group(1) + '"')
+        data = json.loads(raw_json_str)
+        gql = (data.get("gql_data") or {}).get("shortcode_media") or {}
+        if not gql:
+            raise MetadataError("Instagram embed gql_data.shortcode_media is empty")
+
+        typename = gql.get("__typename") or "GraphImage"
+        owner = (gql.get("owner") or {}).get("username")
+        caption_edges = ((gql.get("edge_media_to_caption") or {}).get("edges")) or []
+        caption = caption_edges[0]["node"].get("text") if caption_edges else None
+        thumbnail_url = gql.get("display_url")
+        raw_duration = gql.get("video_duration")
+        duration = float(raw_duration) if raw_duration else None
+
+        items: list[_MediaItem] = []
+        if typename == "GraphSidecar":
+            for edge in ((gql.get("edge_sidecar_to_children") or {}).get("edges") or []):
+                node = edge.get("node") or {}
+                is_video = bool(node.get("is_video"))
+                media_url = node.get("video_url") if is_video else node.get("display_url")
+                if media_url:
+                    items.append(_MediaItem(url=media_url, is_video=is_video))
+        else:
+            is_video = bool(gql.get("is_video"))
+            media_url = gql.get("video_url") if is_video else gql.get("display_url")
+            if media_url:
+                items.append(_MediaItem(url=media_url, is_video=is_video))
+
+        if not items:
+            raise MetadataError("No media items found in Instagram embed data")
+
+        logger.info(
+            "Instagram embed extracted shortcode=%s type=%s items=%d owner=%s",
+            shortcode,
+            typename,
+            len(items),
+            owner,
+        )
+        return _ParsedPost(
+            shortcode=shortcode,
+            typename=typename,
+            owner_username=owner,
+            caption=caption,
+            thumbnail_url=thumbnail_url,
+            video_duration=duration,
+            items=items,
+        )
+
+    def _fetch_via_instaloader(self, shortcode: str) -> _ParsedPost:
+        import instaloader
+
+        loader = self._init_loader()
+        post = instaloader.Post.from_shortcode(loader.context, shortcode)
+
+        items: list[_MediaItem] = []
+        if post.typename == "GraphSidecar":
+            for node in post.get_sidecar_nodes():
+                media_url = node.video_url if node.is_video else node.display_url
+                if media_url:
+                    items.append(_MediaItem(url=media_url, is_video=bool(node.is_video)))
+        elif post.is_video and post.video_url:
+            items.append(_MediaItem(url=post.video_url, is_video=True))
+        elif post.url:
+            items.append(_MediaItem(url=post.url, is_video=False))
+
+        if not items:
+            raise MetadataError("No media items found via Instaloader")
+
+        raw_duration = getattr(post, "video_duration", None)
+        return _ParsedPost(
+            shortcode=shortcode,
+            typename=post.typename,
+            owner_username=post.owner_username,
+            caption=post.caption,
+            thumbnail_url=post.url,
+            video_duration=float(raw_duration) if raw_duration else None,
+            items=items,
+        )
 
     def _init_loader(self):
         import instaloader
@@ -155,8 +268,8 @@ class InstagramPostDownloader:
             compress_json=False,
             sleep=False,
         )
-        if self.settings.proxy_url:
-            proxies = {"http": self.settings.proxy_url, "https": self.settings.proxy_url}
+        proxies = self._proxies()
+        if proxies:
             loader.context._session.proxies = proxies
 
         session_loaded = False
@@ -196,7 +309,7 @@ def _download_file(
     progress_hook: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Referer": "https://www.instagram.com/",
     }
     with requests.get(url, headers=headers, proxies=proxies, stream=True, timeout=30) as resp:
