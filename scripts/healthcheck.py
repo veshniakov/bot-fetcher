@@ -8,7 +8,6 @@ import shutil
 import sys
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 import requests
 
@@ -23,7 +22,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("healthcheck")
 
-TEST_YOUTUBE_SHORTS = os.getenv(
+TEST_YOUTUBE_URL = os.getenv(
     "HEALTHCHECK_YOUTUBE_URL", "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 )
 TEST_INSTAGRAM_CAROUSEL = os.getenv(
@@ -89,8 +88,11 @@ def _check_bgutil() -> CheckResult:
 def _check_bot_api(settings: Settings) -> CheckResult:
     t0 = time.monotonic()
     base = (settings.telegram_api_base_url or "https://api.telegram.org").rstrip("/")
+    proxies = {"http": None, "https": None} if "telegram-bot-api" in base else (
+        {"http": settings.proxy_url, "https": settings.proxy_url} if settings.proxy_url else None
+    )
     try:
-        proxies = {"http": None, "https": None} if "telegram-bot-api" in base else None
+        # 1. Verify Bot API responds to getMe
         resp = requests.get(
             f"{base}/bot{settings.bot_token}/getMe",
             proxies=proxies,
@@ -99,9 +101,23 @@ def _check_bot_api(settings: Settings) -> CheckResult:
         resp.raise_for_status()
         data = resp.json()
         if not data.get("ok"):
-            return CheckResult("Telegram Bot API", False, f"ok=false: {data}", _ms(t0))
+            return CheckResult("Telegram Bot API", False, f"getMe ok=false: {data}", _ms(t0))
         username = (data.get("result") or {}).get("username", "unknown")
-        return CheckResult("Telegram Bot API", True, f"@{username}", _ms(t0))
+
+        # 2. Verify live connection to Telegram DC (getMe is cached locally by TDLib!)
+        if settings.admin_user_id:
+            live = requests.post(
+                f"{base}/bot{settings.bot_token}/sendChatAction",
+                json={"chat_id": settings.admin_user_id, "action": "typing"},
+                proxies=proxies,
+                timeout=10,
+            )
+            live.raise_for_status()
+            live_data = live.json()
+            if not live_data.get("ok"):
+                return CheckResult("Telegram Bot API", False, f"DC check failed: {live_data}", _ms(t0))
+
+        return CheckResult("Telegram Bot API", True, f"@{username} (DC live)", _ms(t0))
     except Exception as exc:
         return CheckResult("Telegram Bot API", False, str(exc)[:180], _ms(t0))
 
@@ -125,8 +141,8 @@ def _check_disk(settings: Settings) -> CheckResult:
 async def _check_youtube(settings: Settings) -> CheckResult:
     t0 = time.monotonic()
     try:
-        dl = YtDlpDownloader(settings, "YouTube", "youtube_shorts")
-        meta = await dl.get_metadata(TEST_YOUTUBE_SHORTS)
+        dl = YtDlpDownloader(settings, "YouTube", "youtube_video")
+        meta = await dl.get_metadata(TEST_YOUTUBE_URL)
         title = (meta.title or "")[:45]
         return CheckResult("YouTube", True, f"ok ({title})", _ms(t0))
     except Exception as exc:
@@ -197,11 +213,12 @@ def _send_telegram_alert(settings: Settings, text: str) -> bool:
     return False
 
 
-def _format_report(results: list[CheckResult], has_failures: bool) -> str:
+def _format_report(results: list[CheckResult], has_failures: bool, quick: bool = False) -> str:
+    mode = "watchdog" if quick else "ночная диагностика"
     header = (
-        "🚨 <b>Bot Fetcher — обнаружены проблемы!</b>"
+        f"🚨 <b>Bot Fetcher ({mode}) — обнаружены проблемы!</b>"
         if has_failures
-        else "✅ <b>Bot Fetcher — ночная диагностика ОК</b>"
+        else f"✅ <b>Bot Fetcher ({mode}) — ОК</b>"
     )
     lines = [header, ""]
     for r in results:
@@ -218,7 +235,7 @@ def _ms(t0: float) -> int:
     return int((time.monotonic() - t0) * 1000)
 
 
-async def run_healthcheck(always_notify: bool = False) -> int:
+async def run_healthcheck(always_notify: bool = False, quick: bool = False, no_notify: bool = False) -> int:
     settings = load_settings()
     _configure_env(settings)
 
@@ -228,17 +245,18 @@ async def run_healthcheck(always_notify: bool = False) -> int:
         _check_bgutil(),
         _check_disk(settings),
     ]
-    results.append(await _check_youtube(settings))
-    results.append(await _check_instagram_carousel(settings))
-    results.append(await _check_instagram_reel(settings))
+    if not quick:
+        results.append(await _check_youtube(settings))
+        results.append(await _check_instagram_carousel(settings))
+        results.append(await _check_instagram_reel(settings))
 
     failed = [r for r in results if not r.ok]
     for r in results:
         level = logging.INFO if r.ok else logging.ERROR
         logger.log(level, "[%s] %s (%d ms): %s", "OK" if r.ok else "FAIL", r.name, r.elapsed_ms, r.detail)
 
-    if failed or always_notify:
-        report = _format_report(results, has_failures=bool(failed))
+    if not no_notify and (failed or always_notify):
+        report = _format_report(results, has_failures=bool(failed), quick=quick)
         sent = _send_telegram_alert(settings, report)
         logger.info("Telegram notification sent=%s (failures=%d)", sent, len(failed))
 
@@ -246,14 +264,30 @@ async def run_healthcheck(always_notify: bool = False) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Daily bot-downloader healthcheck")
+    parser = argparse.ArgumentParser(description="Bot-downloader healthcheck")
     parser.add_argument(
         "--always-notify",
         action="store_true",
         help="Send Telegram report even when all checks pass",
     )
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Only run fast infrastructure + live Telegram DC checks (skip YouTube/Instagram)",
+    )
+    parser.add_argument(
+        "--no-notify",
+        action="store_true",
+        help="Do not send Telegram notifications (caller handles alerts/restarts)",
+    )
     args = parser.parse_args()
-    exit_code = asyncio.run(run_healthcheck(always_notify=args.always_notify))
+    exit_code = asyncio.run(
+        run_healthcheck(
+            always_notify=args.always_notify,
+            quick=args.quick,
+            no_notify=args.no_notify,
+        )
+    )
     sys.exit(exit_code)
 
 
