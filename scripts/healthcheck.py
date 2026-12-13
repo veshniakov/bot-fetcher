@@ -57,18 +57,32 @@ def _configure_env(settings: Settings) -> None:
 
 def _check_proxy(settings: Settings) -> CheckResult:
     t0 = time.monotonic()
-    try:
-        proxies = (
-            {"http": settings.proxy_url, "https": settings.proxy_url}
-            if settings.proxy_url
-            else None
-        )
-        resp = requests.get("https://api.ipify.org", proxies=proxies, timeout=10)
-        resp.raise_for_status()
-        ip = resp.text.strip()
-        return CheckResult("Proxy / Egress", True, f"IP {ip}", _ms(t0))
-    except Exception as exc:
-        return CheckResult("Proxy / Egress", False, str(exc)[:180], _ms(t0))
+    proxies = (
+        {"http": settings.proxy_url, "https": settings.proxy_url}
+        if settings.proxy_url
+        else None
+    )
+    endpoints = [
+        ("https://1.1.1.1/cdn-cgi/trace", "trace"),
+        ("https://api.ipify.org", "plain"),
+        ("https://ifconfig.me/ip", "plain"),
+    ]
+    last_err = "unknown"
+    for url, mode in endpoints:
+        try:
+            resp = requests.get(url, proxies=proxies, timeout=8)
+            resp.raise_for_status()
+            if mode == "trace":
+                ip = next(
+                    (line.split("=", 1)[1].strip() for line in resp.text.splitlines() if line.startswith("ip=")),
+                    "ok",
+                )
+            else:
+                ip = resp.text.strip()
+            return CheckResult("Proxy / Egress", True, f"IP {ip}", _ms(t0))
+        except Exception as exc:
+            last_err = f"{url}: {exc}"
+    return CheckResult("Proxy / Egress", False, last_err[:180], _ms(t0))
 
 
 def _check_bgutil() -> CheckResult:
