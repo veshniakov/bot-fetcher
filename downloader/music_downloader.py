@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html as html_lib
 import json
 import logging
@@ -28,6 +29,7 @@ YM_TRACK_RE = re.compile(r"/track/(\d+)")
 YM_ALBUM_RE = re.compile(r"/album/(\d+)")
 YM_USER_PLAYLIST_RE = re.compile(r"/users/([^/]+)/playlists/(\d+)")
 YM_UUID_PLAYLIST_RE = re.compile(r"/playlists?/([^/?#]+)")
+YM_SIGN_SALT = "XGRlBW9FXlekgbPrRHuSiA"
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,7 @@ class MusicTrack:
     cover_url: str | None
     source_url: str
     direct_url: str | None = None  # Set for SoundCloud / YT Music; None -> ytsearch1
+    yandex_track_id: str | None = None  # Set for Yandex Music direct 320k MP3 download
 
 
 @dataclass(frozen=True)
@@ -478,6 +481,53 @@ class MusicDownloader:
             logger.warning("YouTube HTML search failed for %r: %s", query, exc)
         return None
 
+    def _download_yandex_direct(self, track_id: str, work_dir: Path) -> Path | None:
+        token = self.settings.yandex_music_token
+        if not token:
+            return None
+        try:
+            session = cffi_requests.Session(impersonate="chrome", proxies=self._proxies())
+            headers = {"Authorization": f"OAuth {token}", "Accept-Language": "ru"}
+            r_info = session.get(
+                f"https://api.music.yandex.net/tracks/{track_id}/download-info",
+                headers=headers,
+                timeout=15,
+            )
+            r_info.raise_for_status()
+            variants = r_info.json().get("result") or []
+            mp3_variants = [v for v in variants if v.get("codec") == "mp3" and v.get("downloadInfoUrl")]
+            if not mp3_variants:
+                return None
+            best = max(mp3_variants, key=lambda v: int(v.get("bitrateInKbps") or 0))
+            dl_info_url = best["downloadInfoUrl"]
+            sep = "&" if "?" in dl_info_url else "?"
+            r_dl = session.get(f"{dl_info_url}{sep}format=json", headers=headers, timeout=15)
+            r_dl.raise_for_status()
+            dl_data = r_dl.json()
+            host = dl_data["host"]
+            path = dl_data["path"]
+            ts = dl_data["ts"]
+            s = dl_data["s"]
+            sign = hashlib.md5(f"{YM_SIGN_SALT}{path.lstrip('/')}{s}".encode("utf-8")).hexdigest()
+            mp3_url = f"https://{host}/get-mp3/{sign}/{ts}{path}"
+
+            r_audio = session.get(mp3_url, timeout=60)
+            r_audio.raise_for_status()
+            if len(r_audio.content) < 10_000:
+                return None
+            out_path = work_dir / f"ym_{track_id}.mp3"
+            out_path.write_bytes(r_audio.content)
+            logger.info(
+                "Downloaded Yandex Music track %s directly (%s kbps, %.2f MB)",
+                track_id,
+                best.get("bitrateInKbps"),
+                len(r_audio.content) / 1024 / 1024,
+            )
+            return out_path
+        except Exception as exc:
+            logger.warning("Direct Yandex Music download failed for %s (%s); using fallback", track_id, exc)
+            return None
+
     def _download_single_track(
         self,
         track: MusicTrack,
@@ -485,6 +535,11 @@ class MusicDownloader:
         progress_hook: Callable[[dict[str, Any]], None] | None,
     ) -> Path:
         import yt_dlp
+
+        if track.yandex_track_id and self.settings.yandex_music_token:
+            direct_mp3 = self._download_yandex_direct(track.yandex_track_id, work_dir)
+            if direct_mp3 is not None:
+                return direct_mp3
 
         candidates: list[tuple[str, bool]] = []
         if track.direct_url:
@@ -637,4 +692,5 @@ def _ym_dict_to_track(
         duration=(dur_ms / 1000.0) if dur_ms else None,
         cover_url=cover,
         source_url=source_url,
+        yandex_track_id=str(raw.get("id") or "") or None,
     )

@@ -47,6 +47,7 @@ class Settings:
     pending_task_ttl_minutes: int
     log_level: str
     proxy_url: str | None = None
+    yandex_music_token: str | None = None
 
     @property
     def telegram_upload_limit_bytes(self) -> int:
@@ -88,4 +89,5 @@ def load_settings() -> Settings:
         pending_task_ttl_minutes=_parse_int(os.getenv("PENDING_TASK_TTL_MINUTES"), 30),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         proxy_url=(os.getenv("PROXY_URL") or "").strip() or None,
+        yandex_music_token=(os.getenv("YANDEX_MUSIC_TOKEN") or "").strip() or None,
     )
