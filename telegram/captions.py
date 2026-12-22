@@ -9,7 +9,11 @@ TELEGRAM_CAPTION_LIMIT = 1024
 TELEGRAM_MESSAGE_LIMIT = 4096
 
 
-def build_preview_caption(metadata: VideoMetadata) -> str:
+def build_preview_caption(
+    metadata: VideoMetadata,
+    *,
+    clip_range: tuple[int, int] | None = None,
+) -> str:
     if metadata.content_type == "instagram_story":
         lines = ["<b>Нашёл Instagram Story:</b>", ""]
         if metadata.uploader:
@@ -37,13 +41,19 @@ def build_preview_caption(metadata: VideoMetadata) -> str:
         lines.append(f"<b>Источник:</b> {escape(metadata.platform)}")
     if metadata.uploader:
         lines.append(f"<b>Автор:</b> {escape(metadata.uploader)}")
-    duration = format_duration(metadata.duration)
-    if duration:
-        lines.append(f"<b>Длительность:</b> {escape(duration)}")
-    estimated_size = format_size(metadata.estimated_filesize)
-    if estimated_size:
-        lines.append(f"<b>Примерный размер:</b> {escape(estimated_size)}")
-    lines.extend(["", "Это то видео, которое нужно скачать?"])
+    if clip_range:
+        start_s, end_s = clip_range
+        start_fmt = format_duration(start_s) or "00:00"
+        end_fmt = format_duration(end_s) or "00:00"
+        lines.append(f"<b>✂️ Фрагмент:</b> {escape(start_fmt)} – {escape(end_fmt)}")
+    else:
+        duration = format_duration(metadata.duration)
+        if duration:
+            lines.append(f"<b>Длительность:</b> {escape(duration)}")
+        estimated_size = format_size(metadata.estimated_filesize)
+        if estimated_size:
+            lines.append(f"<b>Примерный размер (720p):</b> {escape(estimated_size)}")
+    lines.extend(["", "Выберите формат для скачивания:"])
     return "\n".join(lines)
 
 
@@ -72,18 +82,8 @@ def build_video_caption(metadata: VideoMetadata) -> tuple[str, str | None]:
             next_limit = len(source_url) - 1
         source_url = _trim_tail(source_url, next_limit)
 
-    available_description = description
-    while available_description:
-        caption = _build_video_caption_text(
-            title=trimmed_title,
-            source_url=source_url,
-            description=available_description,
-        )
-        if len(caption) <= TELEGRAM_CAPTION_LIMIT:
-            return caption, None
-        available_description = _trim_tail(available_description, max(0, int(len(available_description) * 0.9)))
-
-    return _build_video_caption_text(title=trimmed_title, source_url=source_url, description=""), None
+    base_caption = _build_video_caption_text(title=trimmed_title, source_url=source_url, description="")
+    return base_caption, description or None
 
 
 def split_plain_text_as_html(text: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
@@ -108,31 +108,6 @@ def split_plain_text_as_html(text: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> 
         remaining = remaining[take:].strip()
 
     return chunks
-
-
-def split_long_html_text(text: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
-    if len(text) <= limit:
-        return [text]
-
-    chunks: list[str] = []
-    remaining = text
-    while len(remaining) > limit:
-        split_at = remaining.rfind("\n", 0, limit)
-        if split_at < limit // 2:
-            split_at = remaining.rfind(" ", 0, limit)
-        if split_at < limit // 2:
-            split_at = limit
-        chunks.append(remaining[:split_at].strip())
-        remaining = remaining[split_at:].strip()
-    if remaining:
-        chunks.append(remaining)
-    return chunks
-
-
-def _fit_text(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    return text[: max(0, limit - 1)].rstrip() + "…"
 
 
 def _build_video_caption_text(*, title: str, source_url: str, description: str) -> str:

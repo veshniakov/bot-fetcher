@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 from typing import Any
+
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import Message
 
@@ -38,10 +39,7 @@ class DownloadProgressReporter:
             speed = d.get("speed")
             eta = d.get("eta")
 
-            percent = 0.0
-            if total > 0:
-                percent = (downloaded / total) * 100.0
-
+            percent = (downloaded / total) * 100.0 if total > 0 else 0.0
             self._latest_data = {
                 "downloaded": downloaded,
                 "total": total,
@@ -50,9 +48,7 @@ class DownloadProgressReporter:
                 "eta": eta,
             }
         elif status == "finished":
-            self._latest_data = {
-                "status": "finished",
-            }
+            self._latest_data = {"status": "finished"}
 
     async def start(self) -> None:
         self._running = True
@@ -69,18 +65,12 @@ class DownloadProgressReporter:
                 pass
             self._task = None
 
-    async def set_sending_status(self) -> None:
-        """Обновляет статус перед отправкой файла в чат."""
-        try:
-            await self.message.edit_text("📤 <b>Отправка в Telegram...</b>")
-        except Exception:
-            pass
-
     async def _update_loop(self) -> None:
         while self._running:
             now = time.time()
-            # Первый рендер делаем немедленно, последующие - с интервалом update_interval
-            if self._latest_data and (self._last_edit_time == 0.0 or now - self._last_edit_time >= self.update_interval):
+            if self._latest_data and (
+                self._last_edit_time == 0.0 or now - self._last_edit_time >= self.update_interval
+            ):
                 text = self._build_status_text(self._latest_data)
                 if text and text != self._last_rendered_text:
                     try:
@@ -119,7 +109,6 @@ class DownloadProgressReporter:
             size_info.append(format_size(downloaded))
         if total:
             size_info.append(format_size(total))
-
         if size_info:
             lines.append(f"💾 {' / '.join(size_info)}")
 
@@ -128,7 +117,6 @@ class DownloadProgressReporter:
             extra_info.append(f"⚡ {format_size(speed)}/s")
         if eta is not None:
             extra_info.append(f"Осталось: {format_duration(eta)}")
-
         if extra_info:
             lines.append(" • ".join(extra_info))
 

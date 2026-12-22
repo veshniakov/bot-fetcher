@@ -7,7 +7,6 @@ from typing import Any, Callable
 
 from app.config import Settings
 from downloader.base import DownloadError, MetadataError, UnsupportedUrlError
-from utils.instagram_patch import apply_instagram_patches
 from video.metadata import VideoMetadata, metadata_from_ytdlp
 
 logger = logging.getLogger(__name__)
@@ -28,15 +27,12 @@ class YtDlpDownloader:
             logger.exception("yt-dlp metadata extraction failed")
             raise MetadataError("Failed to extract metadata") from exc
 
-        # YouTube плейлисты не поддерживаем, но карусели/посты Instagram и других платформ разрешаем
         if info.get("entries"):
             if self.platform == "YouTube":
                 raise UnsupportedUrlError("Playlists are not supported")
             entries = [e for e in info.get("entries") if isinstance(e, dict)]
             if entries:
-                first = entries[0]
-                meta = metadata_from_ytdlp(first, self.platform, self.content_type)
-                return meta
+                return metadata_from_ytdlp(entries[0], self.platform, self.content_type)
 
         if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
             raise UnsupportedUrlError("Live streams are not supported")
@@ -50,6 +46,7 @@ class YtDlpDownloader:
         *,
         max_height: int | None = None,
         progress_hook: Callable[[dict[str, Any]], None] | None = None,
+        clip_range: tuple[int, int] | None = None,
     ) -> Path:
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -61,6 +58,7 @@ class YtDlpDownloader:
                 max_height,
                 True,
                 progress_hook,
+                clip_range,
             )
             file_path = self._find_downloaded_file(info, work_dir)
         except UnsupportedUrlError:
@@ -79,6 +77,7 @@ class YtDlpDownloader:
         work_dir: Path,
         *,
         progress_hook: Callable[[dict[str, Any]], None] | None = None,
+        clip_range: tuple[int, int] | None = None,
     ) -> Path:
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -88,6 +87,7 @@ class YtDlpDownloader:
                 work_dir,
                 True,
                 progress_hook,
+                clip_range,
             )
             file_path = self._find_downloaded_audio_file(info, work_dir)
         except Exception as exc:
@@ -98,35 +98,6 @@ class YtDlpDownloader:
             raise DownloadError("Downloaded audio file was not found")
         return file_path
 
-    async def download_all(
-        self,
-        url: str,
-        work_dir: Path,
-        *,
-        max_height: int | None = None,
-        progress_hook: Callable[[dict[str, Any]], None] | None = None,
-    ) -> list[Path]:
-        work_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            await asyncio.to_thread(
-                self._extract_info,
-                url,
-                True,
-                work_dir,
-                max_height,
-                True,
-                progress_hook,
-                allow_playlist=True,
-            )
-            files = self._find_all_downloaded_files(work_dir)
-        except Exception as exc:
-            logger.exception("yt-dlp download_all failed")
-            raise DownloadError("Failed to download media group") from exc
-
-        if not files:
-            raise DownloadError("No media files found")
-        return files
-
     def _extract_info(
         self,
         url: str,
@@ -135,10 +106,9 @@ class YtDlpDownloader:
         max_height: int | None = None,
         use_cookies: bool = True,
         progress_hook: Callable[[dict[str, Any]], None] | None = None,
-        allow_playlist: bool = False,
+        clip_range: tuple[int, int] | None = None,
     ) -> dict[str, Any]:
         import yt_dlp
-        apply_instagram_patches()
 
         options = self._options(
             download=download,
@@ -146,7 +116,7 @@ class YtDlpDownloader:
             max_height=max_height,
             use_cookies=use_cookies,
             progress_hook=progress_hook,
-            allow_playlist=allow_playlist,
+            clip_range=clip_range,
         )
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
@@ -170,7 +140,7 @@ class YtDlpDownloader:
                     max_height=max_height,
                     use_cookies=False,
                     progress_hook=progress_hook,
-                    allow_playlist=allow_playlist,
+                    clip_range=clip_range,
                 )
             raise
 
@@ -180,6 +150,7 @@ class YtDlpDownloader:
         work_dir: Path,
         use_cookies: bool = True,
         progress_hook: Callable[[dict[str, Any]], None] | None = None,
+        clip_range: tuple[int, int] | None = None,
     ) -> dict[str, Any]:
         import yt_dlp
 
@@ -187,6 +158,7 @@ class YtDlpDownloader:
             work_dir=work_dir,
             use_cookies=use_cookies,
             progress_hook=progress_hook,
+            clip_range=clip_range,
         )
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
@@ -205,6 +177,7 @@ class YtDlpDownloader:
                     work_dir=work_dir,
                     use_cookies=False,
                     progress_hook=progress_hook,
+                    clip_range=clip_range,
                 )
             raise
 
@@ -216,13 +189,13 @@ class YtDlpDownloader:
         max_height: int | None = None,
         use_cookies: bool = True,
         progress_hook: Callable[[dict[str, Any]], None] | None = None,
-        allow_playlist: bool = False,
+        clip_range: tuple[int, int] | None = None,
     ) -> dict[str, Any]:
         options: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
             "noprogress": True,
-            "noplaylist": not allow_playlist,
+            "noplaylist": True,
             "skip_download": not download,
             "cachedir": str(self.settings.cache_dir),
             "retries": 3,
@@ -252,7 +225,7 @@ class YtDlpDownloader:
             long_side = _long_side_limit(selected_height)
             options.update(
                 {
-                    "outtmpl": str(work_dir / "%(id)s_%(autonumber)s.%(ext)s" if allow_playlist else work_dir / "%(id)s.%(ext)s"),
+                    "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
                     "merge_output_format": "mp4",
                     "format": (
                         f"bestvideo[ext=mp4][vcodec^=avc1][height<={long_side}][width<={long_side}]"
@@ -273,6 +246,11 @@ class YtDlpDownloader:
                     ],
                 }
             )
+            if clip_range:
+                from yt_dlp.utils import download_range_func
+
+                options["download_ranges"] = download_range_func(None, [clip_range])
+                options["force_keyframes_at_cuts"] = True
 
         return options
 
@@ -282,6 +260,7 @@ class YtDlpDownloader:
         work_dir: Path,
         use_cookies: bool = True,
         progress_hook: Callable[[dict[str, Any]], None] | None = None,
+        clip_range: tuple[int, int] | None = None,
     ) -> dict[str, Any]:
         options: dict[str, Any] = {
             "quiet": True,
@@ -322,6 +301,12 @@ class YtDlpDownloader:
         if progress_hook:
             options["progress_hooks"] = [progress_hook]
 
+        if clip_range:
+            from yt_dlp.utils import download_range_func
+
+            options["download_ranges"] = download_range_func(None, [clip_range])
+            options["force_keyframes_at_cuts"] = True
+
         return options
 
     @staticmethod
@@ -355,18 +340,18 @@ class YtDlpDownloader:
     @staticmethod
     def _find_all_downloaded_files(work_dir: Path) -> list[Path]:
         valid_exts = {".mp4", ".mkv", ".webm", ".mov", ".jpg", ".jpeg", ".png", ".webp"}
-        files = [
+        return [
             path
             for path in sorted(work_dir.iterdir())
             if path.is_file() and path.suffix.lower() in valid_exts
         ]
-        return files
 
 
 def _long_side_limit(max_height: int) -> int:
     if max_height >= 720:
         return 1920 if max_height >= 1080 else 1280
     return max(320, (max_height * 16 + 8) // 9)
+
 
 def _youtube_extractor_args() -> dict[str, dict[str, list[str]]]:
     """Return YouTube extractor args with bgutil PO Token HTTP provider."""

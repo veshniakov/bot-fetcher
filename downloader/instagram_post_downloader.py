@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 import time
 from dataclasses import dataclass
@@ -22,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 SHORTCODE_RE = re.compile(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)", re.IGNORECASE)
 CONTEXT_JSON_RE = re.compile(r'"contextJSON":"((?:\\.|[^"\\])*)"')
+MAX_CAROUSEL_ITEMS = 20
 
 
 @dataclass(frozen=True)
@@ -52,13 +52,6 @@ class _ParsedPost:
 class InstagramPostDownloader:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        if self.settings.proxy_url:
-            os.environ["http_proxy"] = self.settings.proxy_url
-            os.environ["https_proxy"] = self.settings.proxy_url
-            os.environ["HTTP_PROXY"] = self.settings.proxy_url
-            os.environ["HTTPS_PROXY"] = self.settings.proxy_url
-            os.environ["no_proxy"] = "telegram-bot-api,bgutil-provider,localhost,127.0.0.1,172.16.0.0/12,192.168.0.0/16"
-            os.environ["NO_PROXY"] = "telegram-bot-api,bgutil-provider,localhost,127.0.0.1,172.16.0.0/12,192.168.0.0/16"
 
     async def get_metadata(self, url: str) -> VideoMetadata:
         try:
@@ -132,7 +125,7 @@ class InstagramPostDownloader:
         proxies = self._proxies()
         downloaded: list[Path] = []
 
-        for idx, item in enumerate(post.items[:10]):  # Telegram media group limit is 10
+        for idx, item in enumerate(post.items[:MAX_CAROUSEL_ITEMS]):
             ext = ".mp4" if item.is_video else ".jpg"
             target_file = work_dir / f"{idx:02d}{ext}"
             _download_file(item.url, target_file, proxies, progress_hook)
@@ -149,13 +142,15 @@ class InstagramPostDownloader:
         return None
 
     def _fetch_post(self, shortcode: str) -> _ParsedPost:
-        # 1. Primary: embed/captioned endpoint via curl_cffi (immune to GraphQL rate limits on WARP/VPS IPs)
         try:
             return self._fetch_via_embed(shortcode)
         except Exception as embed_exc:
-            logger.warning("Instagram embed extraction failed for %s (%s), falling back to Instaloader", shortcode, embed_exc)
+            logger.warning(
+                "Instagram embed extraction failed for %s (%s), falling back to Instaloader",
+                shortcode,
+                embed_exc,
+            )
 
-        # 2. Fallback: Instaloader GraphQL
         try:
             return self._fetch_via_instaloader(shortcode)
         except Exception as il_exc:
@@ -281,9 +276,10 @@ class InstagramPostDownloader:
             except Exception:
                 logger.warning("Could not load Instagram session file")
 
-        if not session_loaded and getattr(self.settings, "ytdlp_cookies_path", None) and self.settings.ytdlp_cookies_path.exists():
+        if not session_loaded and self.settings.ytdlp_cookies_path.exists():
             try:
                 import http.cookiejar
+
                 cj = http.cookiejar.MozillaCookieJar(str(self.settings.ytdlp_cookies_path))
                 cj.load(ignore_discard=True, ignore_expires=True)
                 loader.context._session.cookies.update(cj)
@@ -326,12 +322,14 @@ def _download_file(
                         elapsed = time.time() - t0
                         speed = downloaded / elapsed if elapsed > 0 else None
                         eta = int((total - downloaded) / speed) if (speed and total > downloaded) else None
-                        progress_hook({
-                            "status": "downloading",
-                            "downloaded_bytes": downloaded,
-                            "total_bytes": total,
-                            "speed": speed,
-                            "eta": eta,
-                        })
+                        progress_hook(
+                            {
+                                "status": "downloading",
+                                "downloaded_bytes": downloaded,
+                                "total_bytes": total,
+                                "speed": speed,
+                                "eta": eta,
+                            }
+                        )
     if progress_hook:
         progress_hook({"status": "finished"})

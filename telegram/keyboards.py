@@ -54,7 +54,6 @@ def download_confirmation_keyboard(task_id: str, is_album_or_photo: bool = False
 
 
 def mode_settings_keyboard(quick_mode: bool) -> InlineKeyboardMarkup:
-    status_text = "⚡ Быстрый (без подтверждения)" if quick_mode else "📋 Обычный (с превью и выбором)"
     btn_action = "Переключить на Обычный" if quick_mode else "Переключить на Быстрый"
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -63,40 +62,6 @@ def mode_settings_keyboard(quick_mode: bool) -> InlineKeyboardMarkup:
                     text=f"🔄 {btn_action}",
                     callback_data="toggle_quick_mode",
                 )
-            ]
-        ]
-    )
-
-
-def compression_confirmation_keyboard(task_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="Да, сжать",
-                    callback_data=f"confirm_compress:{task_id}",
-                ),
-                InlineKeyboardButton(
-                    text="Нет",
-                    callback_data=f"cancel_compress:{task_id}",
-                ),
-            ]
-        ]
-    )
-
-
-def document_fallback_confirmation_keyboard(task_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="Да, подготовить файл",
-                    callback_data=f"confirm_compress:{task_id}",
-                ),
-                InlineKeyboardButton(
-                    text="Нет",
-                    callback_data=f"cancel_compress:{task_id}",
-                ),
             ]
         ]
     )

@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 from app.config import Settings
 from app.tasks import PendingTaskStore
@@ -32,8 +31,10 @@ def cleanup_old_work_files(settings: Settings, older_than_hours: int = 24) -> No
 
 
 async def cleanup_pending_tasks_loop(settings: Settings, store: PendingTaskStore) -> None:
+    tick = 0
     while True:
         await asyncio.sleep(300)
+        tick += 1
         expired = await store.collect_expired(settings.pending_task_ttl_minutes)
         for task in expired:
             try:
@@ -46,3 +47,7 @@ async def cleanup_pending_tasks_loop(settings: Settings, store: PendingTaskStore
                 )
             except Exception:
                 logger.exception("Failed to cleanup expired task: task_id=%s", task.task_id)
+
+        # Periodically remove orphaned work dirs (every ~1 hour)
+        if tick % 12 == 0:
+            cleanup_old_work_files(settings)

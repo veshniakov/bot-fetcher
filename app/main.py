@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 
 from aiogram import Bot, Dispatcher
-from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.types import BotCommand
@@ -28,13 +29,14 @@ async def main() -> None:
     setup_logging(settings.log_level)
 
     if settings.proxy_url:
-        import os
         os.environ["http_proxy"] = settings.proxy_url
         os.environ["https_proxy"] = settings.proxy_url
         os.environ["HTTP_PROXY"] = settings.proxy_url
         os.environ["HTTPS_PROXY"] = settings.proxy_url
-        os.environ["no_proxy"] = "telegram-bot-api,bgutil-provider,localhost,127.0.0.1,172.16.0.0/12,192.168.0.0/16"
-        os.environ["NO_PROXY"] = "telegram-bot-api,bgutil-provider,localhost,127.0.0.1,172.16.0.0/12,192.168.0.0/16"
+        os.environ["no_proxy"] = (
+            "telegram-bot-api,bgutil-provider,localhost,127.0.0.1,172.16.0.0/12,192.168.0.0/16"
+        )
+        os.environ["NO_PROXY"] = os.environ["no_proxy"]
         logger.info("Configured outbound proxy: %s", settings.proxy_url)
 
     if not settings.bot_token:
@@ -67,7 +69,7 @@ async def main() -> None:
     )
     dispatcher = Dispatcher()
     store = PendingTaskStore()
-    download_semaphore = asyncio.Semaphore(10)
+    download_semaphore = asyncio.Semaphore(settings.max_concurrent_downloads)
     stats_manager = StatsManager(settings.workdir.parent / "stats.json")
     user_settings = UserSettingsManager(settings.workdir.parent / "user_settings.json")
 

@@ -94,6 +94,9 @@ class InstagramStoryDownloader:
 
     def _get_loader_and_story_item(self, username: str, story_id: str, *, use_session: bool):
         import instaloader
+        from utils.instagram_patch import apply_instagram_patches
+
+        apply_instagram_patches()
 
         loader = instaloader.Instaloader(
             quiet=True,
@@ -105,7 +108,14 @@ class InstagramStoryDownloader:
             download_comments=False,
             save_metadata=False,
             compress_json=False,
+            sleep=False,
         )
+
+        if self.settings.proxy_url:
+            loader.context._session.proxies = {
+                "http": self.settings.proxy_url,
+                "https": self.settings.proxy_url,
+            }
 
         if use_session:
             self._load_session(loader)
@@ -124,18 +134,28 @@ class InstagramStoryDownloader:
         raise MetadataError("Instagram Story was not found or has expired")
 
     def _load_session(self, loader) -> None:
-        if not self.settings.instagram_session_path.exists():
-            raise InstagramAuthError("Instagram session file is missing")
+        if self.settings.instagram_session_path.exists():
+            username = self.settings.instagram_username or "session"
+            try:
+                loader.load_session_from_file(username, str(self.settings.instagram_session_path))
+                if loader.test_login():
+                    return
+            except Exception:
+                logger.warning("Instagram session file invalid, trying cookies.txt fallback")
 
-        username = self.settings.instagram_username or "session"
-        try:
-            loader.load_session_from_file(username, str(self.settings.instagram_session_path))
-            logged_in_user = loader.test_login()
-        except Exception as exc:
-            raise InstagramAuthError("Instagram session is invalid") from exc
+        if self.settings.ytdlp_cookies_path.exists():
+            try:
+                import http.cookiejar
 
-        if not logged_in_user:
-            raise InstagramAuthError("Instagram session is invalid")
+                cj = http.cookiejar.MozillaCookieJar(str(self.settings.ytdlp_cookies_path))
+                cj.load(ignore_discard=True, ignore_expires=True)
+                loader.context._session.cookies.update(cj)
+                if loader.test_login():
+                    return
+            except Exception:
+                pass
+
+        raise InstagramAuthError("Instagram session is missing or invalid")
 
 
 def _parse_story_url(url: str) -> tuple[str, str]:

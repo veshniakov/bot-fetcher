@@ -14,29 +14,10 @@ def _parse_int(value: str | None, default: int) -> int:
     return int(value)
 
 
-def _parse_float(value: str | None, default: float) -> float:
-    if value is None or value.strip() == "":
-        return default
-    return float(value)
-
-
 def _parse_bool(value: str | None, default: bool) -> bool:
     if value is None or value.strip() == "":
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _parse_user_ids(value: str | None) -> set[int]:
-    if not value:
-        return set()
-    normalized = value.replace(";", ",").replace(" ", ",")
-    ids: set[int] = set()
-    for raw_item in normalized.split(","):
-        item = raw_item.strip()
-        if not item:
-            continue
-        ids.add(int(item))
-    return ids
 
 
 @dataclass(frozen=True)
@@ -48,15 +29,8 @@ class Settings:
     max_telegram_upload_mb: int
     telegram_request_timeout_seconds: int
     max_video_height: int
-    target_compressed_size_mb: int
-    telegram_cloud_limit_mb: int
-    ffmpeg_preset: str
-    audio_bitrate_kbps: int
-    min_video_bitrate_kbps: int
-    document_fallback_enabled: bool
-    document_fallback_max_height: int
-    document_audio_bitrate_kbps: int
-    document_min_video_bitrate_kbps: int
+    max_concurrent_downloads: int
+    max_user_queue_size: int
     workdir: Path
     cache_dir: Path
     cookies_dir: Path
@@ -65,20 +39,11 @@ class Settings:
     instagram_username: str | None
     pending_task_ttl_minutes: int
     log_level: str
-    compression_time_factor: float | None
     proxy_url: str | None = None
-
-    @property
-    def telegram_cloud_limit_bytes(self) -> int:
-        return self.telegram_cloud_limit_mb * 1024 * 1024
 
     @property
     def telegram_upload_limit_bytes(self) -> int:
         return self.max_telegram_upload_mb * 1024 * 1024
-
-    @property
-    def target_compressed_size_bytes(self) -> int:
-        return self.target_compressed_size_mb * 1024 * 1024
 
 
 @lru_cache(maxsize=1)
@@ -86,7 +51,6 @@ def load_settings() -> Settings:
     load_dotenv()
 
     admin_raw = os.getenv("ADMIN_USER_ID")
-    compression_factor_raw = os.getenv("COMPRESSION_TIME_FACTOR")
     telegram_api_base_url = (os.getenv("TELEGRAM_API_BASE_URL") or "").strip() or None
     telegram_local_mode = _parse_bool(os.getenv("TELEGRAM_LOCAL_MODE"), False)
 
@@ -104,21 +68,8 @@ def load_settings() -> Settings:
             1800 if telegram_local_mode else 60,
         ),
         max_video_height=_parse_int(os.getenv("MAX_VIDEO_HEIGHT"), 720),
-        target_compressed_size_mb=_parse_int(os.getenv("TARGET_COMPRESSED_SIZE_MB"), 47),
-        telegram_cloud_limit_mb=_parse_int(os.getenv("TELEGRAM_CLOUD_LIMIT_MB"), 50),
-        ffmpeg_preset=os.getenv("FFMPEG_PRESET", "veryfast").strip() or "veryfast",
-        audio_bitrate_kbps=_parse_int(os.getenv("AUDIO_BITRATE_KBPS"), 96),
-        min_video_bitrate_kbps=_parse_int(os.getenv("MIN_VIDEO_BITRATE_KBPS"), 150),
-        document_fallback_enabled=_parse_bool(
-            os.getenv("DOCUMENT_FALLBACK_ENABLED"),
-            True,
-        ),
-        document_fallback_max_height=_parse_int(os.getenv("DOCUMENT_FALLBACK_MAX_HEIGHT"), 720),
-        document_audio_bitrate_kbps=_parse_int(os.getenv("DOCUMENT_AUDIO_BITRATE_KBPS"), 48),
-        document_min_video_bitrate_kbps=_parse_int(
-            os.getenv("DOCUMENT_MIN_VIDEO_BITRATE_KBPS"),
-            60,
-        ),
+        max_concurrent_downloads=_parse_int(os.getenv("MAX_CONCURRENT_DOWNLOADS"), 10),
+        max_user_queue_size=_parse_int(os.getenv("MAX_USER_QUEUE_SIZE"), 5),
         workdir=Path(os.getenv("WORKDIR", "/data/work")),
         cache_dir=Path(os.getenv("CACHE_DIR", "/data/cache")),
         cookies_dir=Path(os.getenv("COOKIES_DIR", "/data/cookies")),
@@ -129,10 +80,5 @@ def load_settings() -> Settings:
         instagram_username=(os.getenv("INSTAGRAM_USERNAME") or "").strip() or None,
         pending_task_ttl_minutes=_parse_int(os.getenv("PENDING_TASK_TTL_MINUTES"), 30),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
-        compression_time_factor=(
-            _parse_float(compression_factor_raw, 1.0)
-            if compression_factor_raw and compression_factor_raw.strip()
-            else None
-        ),
         proxy_url=(os.getenv("PROXY_URL") or "").strip() or None,
     )

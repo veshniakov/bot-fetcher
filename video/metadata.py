@@ -62,15 +62,33 @@ def _estimate_filesize(info: dict[str, Any]) -> int | None:
         return _to_int(direct)
 
     formats = info.get("formats") or []
-    candidates = [
-        _to_int(item.get("filesize") or item.get("filesize_approx"))
-        for item in formats
-        if item.get("filesize") or item.get("filesize_approx")
-    ]
-    candidates = [item for item in candidates if item]
-    if not candidates:
-        return None
-    return min(candidates)
+    # Estimate size for a ~720p video stream + best audio stream (not the smallest 144p format)
+    video_sizes: list[tuple[int, int]] = []
+    audio_sizes: list[int] = []
+    for item in formats:
+        size = _to_int(item.get("filesize") or item.get("filesize_approx"))
+        if not size:
+            continue
+        vcodec = item.get("vcodec")
+        acodec = item.get("acodec")
+        height = _to_int(item.get("height")) or 0
+        if vcodec and vcodec != "none":
+            if height <= 1280:
+                video_sizes.append((height, size))
+        elif acodec and acodec != "none":
+            audio_sizes.append(size)
+
+    if video_sizes:
+        # Pick highest resolution <= 720 (or closest)
+        preferred = [pair for pair in video_sizes if pair[0] <= 720]
+        best_video_size = max(preferred or video_sizes, key=lambda x: (x[0], x[1]))[1]
+        best_audio_size = max(audio_sizes) if audio_sizes else 0
+        return best_video_size + best_audio_size
+
+    if audio_sizes:
+        return max(audio_sizes)
+
+    return None
 
 
 def _clean_text(value: Any) -> str | None:
