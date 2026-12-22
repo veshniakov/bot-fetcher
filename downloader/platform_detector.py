@@ -9,7 +9,7 @@ from downloader.base import InvalidUrlError, UnsupportedStoryUrlError, Unsupport
 SUPPORTED_MESSAGE = (
     "Поддерживаются: YouTube, YouTube Shorts, Instagram (Reels, посты, карусели, Stories), "
     "TikTok, Twitter (X), Reddit, Pinterest, VK Видео, "
-    "а также музыка из Spotify, Apple Music, Shazam, SoundCloud и YouTube Music."
+    "а также музыка из Яндекс Музыки, Spotify, Apple Music, Shazam, SoundCloud и YouTube Music."
 )
 
 
@@ -71,6 +71,15 @@ def detect_platform(url: str) -> DetectedPlatform:
     # 4b. Shazam
     if domain in {"shazam.com", "m.shazam.com"}:
         return DetectedPlatform(url, "Shazam", "music_track", domain)
+
+    # 4c. Yandex Music
+    if _is_yandex_music_domain(domain):
+        lower_parts = [p.lower() for p in path_parts]
+        if "track" in lower_parts:
+            return DetectedPlatform(url, "Yandex Music", "music_track", domain)
+        if ("album" in lower_parts and len(path_parts) >= 2) or "playlists" in lower_parts or "playlist" in lower_parts:
+            return DetectedPlatform(url, "Yandex Music", "music_playlist", domain)
+        raise UnsupportedUrlError("Unsupported Yandex Music URL")
 
     # 5. SoundCloud
     if _is_soundcloud_domain(domain):
@@ -136,6 +145,10 @@ def _is_spotify_domain(domain: str) -> bool:
 
 def _is_soundcloud_domain(domain: str) -> bool:
     return domain in {"soundcloud.com", "m.soundcloud.com", "on.soundcloud.com"}
+
+
+def _is_yandex_music_domain(domain: str) -> bool:
+    return domain in {"music.yandex.ru", "music.yandex.com", "music.yandex.by", "music.yandex.kz"}
 
 
 def _is_instagram_domain(domain: str) -> bool:

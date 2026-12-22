@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 MAX_PLAYLIST_TRACKS = 15
 NEXT_DATA_RE = re.compile(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S)
 SPOTIFY_URL_RE = re.compile(r"/(?:intl-[a-z-]+/)?(track|album|playlist)/([A-Za-z0-9]+)", re.IGNORECASE)
+YM_TRACK_RE = re.compile(r"/track/(\d+)")
+YM_ALBUM_RE = re.compile(r"/album/(\d+)")
+YM_USER_PLAYLIST_RE = re.compile(r"/users/([^/]+)/playlists/(\d+)")
+YM_UUID_PLAYLIST_RE = re.compile(r"/playlists?/([^/?#]+)")
 
 
 @dataclass(frozen=True)
@@ -87,6 +91,8 @@ class MusicDownloader:
             return self._parse_apple_music(url)
         if self.platform == "Shazam":
             return self._parse_shazam(url)
+        if self.platform == "Yandex Music":
+            return self._parse_yandex_music(url)
         return self._parse_ytdlp_music(url)
 
     def _get_metadata_sync(self, url: str) -> VideoMetadata:
@@ -287,6 +293,73 @@ class MusicDownloader:
         )
         return track_title, artist, cover_url, [track]
 
+    def _parse_yandex_music(self, url: str) -> tuple[str, str | None, str | None, list[MusicTrack]]:
+        path = urlparse(url).path
+        session = cffi_requests.Session(impersonate="chrome", proxies=self._proxies())
+        headers = {"Accept-Language": "ru"}
+
+        # 1. Single track (either /album/<id>/track/<id> or /track/<id>)
+        track_match = YM_TRACK_RE.search(path)
+        if track_match:
+            track_id = track_match.group(1)
+            resp = session.get(f"https://api.music.yandex.net/tracks/{track_id}", headers=headers, timeout=15)
+            resp.raise_for_status()
+            items = resp.json().get("result") or []
+            if not items:
+                raise MetadataError("Yandex Music track not found")
+            track = _ym_dict_to_track(items[0], source_url=url)
+            return track.title, track.artist, track.cover_url, [track]
+
+        # 2. Album (/album/<id>)
+        album_match = YM_ALBUM_RE.search(path)
+        if album_match:
+            album_id = album_match.group(1)
+            resp = session.get(
+                f"https://api.music.yandex.net/albums/{album_id}/with-tracks",
+                headers=headers,
+                timeout=15,
+            )
+            resp.raise_for_status()
+            alb = resp.json().get("result") or {}
+            title = alb.get("title") or "Альбом"
+            artist = ", ".join(a.get("name", "") for a in (alb.get("artists") or []) if a.get("name")) or None
+            cover_url = _yandex_cover_url(alb.get("coverUri") or alb.get("ogImage"))
+            tracks: list[MusicTrack] = []
+            for volume in alb.get("volumes") or []:
+                for raw in volume:
+                    tracks.append(_ym_dict_to_track(raw, source_url=url, fallback_album=title, fallback_cover=cover_url))
+                    if len(tracks) >= MAX_PLAYLIST_TRACKS:
+                        break
+                if len(tracks) >= MAX_PLAYLIST_TRACKS:
+                    break
+            return title, artist, cover_url, tracks
+
+        # 3. Playlist (/users/<owner>/playlists/<kind> or /playlists/<uuid>)
+        user_pl_match = YM_USER_PLAYLIST_RE.search(path)
+        uuid_pl_match = YM_UUID_PLAYLIST_RE.search(path)
+        if user_pl_match:
+            owner, kind = user_pl_match.group(1), user_pl_match.group(2)
+            api_url = f"https://api.music.yandex.net/users/{owner}/playlists/{kind}"
+        elif uuid_pl_match:
+            api_url = f"https://api.music.yandex.net/playlist/{uuid_pl_match.group(1)}"
+        else:
+            raise UnsupportedUrlError("Could not parse Yandex Music URL")
+
+        resp = session.get(api_url, headers=headers, timeout=15)
+        resp.raise_for_status()
+        pl = resp.json().get("result") or {}
+        title = pl.get("title") or "Плейлист"
+        owner_name = (pl.get("owner") or {}).get("name")
+        cover_obj = pl.get("cover") or {}
+        cover_uri = cover_obj.get("uri") or (cover_obj.get("itemsUri") or [None])[0] or pl.get("ogImage")
+        cover_url = _yandex_cover_url(cover_uri)
+        tracks = []
+        for entry in (pl.get("tracks") or [])[:MAX_PLAYLIST_TRACKS]:
+            raw = entry.get("track") if isinstance(entry, dict) and "track" in entry else entry
+            if isinstance(raw, dict) and raw.get("title"):
+                tracks.append(_ym_dict_to_track(raw, source_url=url, fallback_cover=cover_url))
+        return title, owner_name, cover_url, tracks
+
     def _parse_ytdlp_music(self, url: str) -> tuple[str, str | None, str | None, list[MusicTrack]]:
         import yt_dlp
 
@@ -306,10 +379,16 @@ class MusicDownloader:
         if self.settings.ytdlp_cookies_path.exists():
             opts["cookiefile"] = str(self.settings.ytdlp_cookies_path)
 
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if not isinstance(info, dict):
-                raise MetadataError("Unexpected yt-dlp music metadata")
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if not isinstance(info, dict):
+                    raise MetadataError("Unexpected yt-dlp music metadata")
+        except Exception as exc:
+            if self.platform == "SoundCloud":
+                logger.info("SoundCloud yt-dlp extraction failed (%s); falling back to oEmbed", exc)
+                return self._parse_soundcloud_oembed(url)
+            raise
 
         if info.get("entries"):
             entries = [e for e in info["entries"] if isinstance(e, dict)][:MAX_PLAYLIST_TRACKS]
@@ -349,6 +428,38 @@ class MusicDownloader:
             direct_url=url,
         )
         return t_title, t_artist, cover, [track]
+
+    def _parse_soundcloud_oembed(self, url: str) -> tuple[str, str | None, str | None, list[MusicTrack]]:
+        session = cffi_requests.Session(impersonate="chrome", proxies=self._proxies())
+        if "on.soundcloud.com" in url:
+            r_redir = session.get(url, timeout=15, allow_redirects=True)
+            url = str(r_redir.url)
+
+        resp = session.get(
+            "https://soundcloud.com/oembed",
+            params={"format": "json", "url": url},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        raw_title = (data.get("title") or "").strip()
+        artist = (data.get("author_name") or "").strip() or None
+        cover_url = data.get("thumbnail_url")
+
+        track_title = raw_title or "SoundCloud Track"
+        if artist and track_title.lower().endswith(f" by {artist.lower()}"):
+            track_title = track_title[: -(len(artist) + 4)].strip()
+
+        track = MusicTrack(
+            title=track_title,
+            artist=artist,
+            album=None,
+            duration=None,
+            cover_url=cover_url,
+            source_url=url,
+            direct_url=None,  # DRM-protected on SoundCloud -> resolve full audio via ytsearch1
+        )
+        return track_title, artist, cover_url, [track]
 
     def _download_single_track(
         self,
@@ -458,3 +569,38 @@ def _extract_spotify_cover(entity: dict[str, Any]) -> str | None:
     if cover_art and isinstance(cover_art, list):
         return cover_art[0].get("url")
     return None
+
+
+def _yandex_cover_url(uri: str | None) -> str | None:
+    if not uri:
+        return None
+    clean = uri.replace("%%", "600x600")
+    if clean.startswith(("http://", "https://")):
+        return clean
+    return f"https://{clean.lstrip('/')}"
+
+
+def _ym_dict_to_track(
+    raw: dict[str, Any],
+    *,
+    source_url: str,
+    fallback_album: str | None = None,
+    fallback_cover: str | None = None,
+) -> MusicTrack:
+    title = raw.get("title") or "Track"
+    version = raw.get("version")
+    if version:
+        title = f"{title} ({version})"
+    artists = ", ".join(a.get("name", "") for a in (raw.get("artists") or []) if a.get("name")) or None
+    albums = raw.get("albums") or []
+    album = (albums[0].get("title") if albums and isinstance(albums[0], dict) else None) or fallback_album
+    dur_ms = raw.get("durationMs") or 0
+    cover = _yandex_cover_url(raw.get("coverUri") or raw.get("ogImage")) or fallback_cover
+    return MusicTrack(
+        title=title,
+        artist=artists,
+        album=album,
+        duration=(dur_ms / 1000.0) if dur_ms else None,
+        cover_url=cover,
+        source_url=source_url,
+    )
