@@ -461,6 +461,23 @@ class MusicDownloader:
         )
         return track_title, artist, cover_url, [track]
 
+    def _search_youtube_video_url(self, query: str) -> str | None:
+        try:
+            session = cffi_requests.Session(impersonate="chrome", proxies=self._proxies())
+            resp = session.get(
+                "https://www.youtube.com/results",
+                params={"search_query": query},
+                cookies={"SOCS": "CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg"},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            ids = re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', resp.text)
+            if ids:
+                return f"https://www.youtube.com/watch?v={ids[0]}"
+        except Exception as exc:
+            logger.warning("YouTube HTML search failed for %r: %s", query, exc)
+        return None
+
     def _download_single_track(
         self,
         track: MusicTrack,
@@ -469,42 +486,59 @@ class MusicDownloader:
     ) -> Path:
         import yt_dlp
 
-        query_or_url = track.direct_url or f"ytsearch1:{track.artist or ''} - {track.title} audio".strip(" -")
-        opts: dict[str, Any] = {
-            "quiet": True,
-            "no_warnings": True,
-            "noprogress": True,
-            "noplaylist": True,
-            "cachedir": str(self.settings.cache_dir),
-            "retries": 3,
-            "socket_timeout": 30,
-            "geo_bypass": True,
-            "remote_components": ["ejs:github"],
-            "extractor_args": _youtube_extractor_args(),
-            "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
-            "format": "bestaudio/best",
-            "postprocessors": [
-                {
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "mp3",
-                    "preferredquality": "192",
-                },
-            ],
-        }
-        if self.settings.proxy_url:
-            opts["proxy"] = self.settings.proxy_url
-        if self.settings.ytdlp_cookies_path.exists():
-            opts["cookiefile"] = str(self.settings.ytdlp_cookies_path)
-        if progress_hook:
-            opts["progress_hooks"] = [progress_hook]
+        candidates: list[tuple[str, bool]] = []
+        if track.direct_url:
+            candidates.append((track.direct_url, True))
+        else:
+            base_query = f"{track.artist or ''} - {track.title}".strip(" -")
+            yt_url = self._search_youtube_video_url(f"{base_query} audio")
+            if yt_url:
+                candidates.append((yt_url, True))
+            # SoundCloud fallback when YouTube player API returns 403 / unavailable
+            candidates.append((f"scsearch1:{base_query}", False))
 
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.extract_info(query_or_url, download=True)
+        last_exc: Exception | None = None
+        for query_or_url, use_yt_args in candidates:
+            opts: dict[str, Any] = {
+                "quiet": True,
+                "no_warnings": True,
+                "noprogress": True,
+                "noplaylist": True,
+                "cachedir": str(self.settings.cache_dir),
+                "retries": 2,
+                "socket_timeout": 30,
+                "geo_bypass": True,
+                "remote_components": ["ejs:github"],
+                "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
+                "format": "bestaudio/best",
+                "postprocessors": [
+                    {
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": "192",
+                    },
+                ],
+            }
+            if use_yt_args:
+                opts["extractor_args"] = _youtube_extractor_args()
+                if self.settings.ytdlp_cookies_path.exists():
+                    opts["cookiefile"] = str(self.settings.ytdlp_cookies_path)
+            if self.settings.proxy_url:
+                opts["proxy"] = self.settings.proxy_url
+            if progress_hook:
+                opts["progress_hooks"] = [progress_hook]
 
-        mp3s = [p for p in work_dir.iterdir() if p.is_file() and p.suffix.lower() == ".mp3"]
-        if not mp3s:
-            raise DownloadError("MP3 file was not produced")
-        return max(mp3s, key=lambda p: p.stat().st_mtime)
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.extract_info(query_or_url, download=True)
+                mp3s = [p for p in work_dir.iterdir() if p.is_file() and p.suffix.lower() == ".mp3"]
+                if mp3s:
+                    return max(mp3s, key=lambda p: p.stat().st_mtime)
+            except Exception as exc:
+                last_exc = exc
+                logger.warning("Audio source %s failed (%s); trying next fallback", query_or_url, exc)
+
+        raise DownloadError(f"MP3 file was not produced: {last_exc}")
 
     def _download_cover_thumbnail(self, cover_url: str, work_dir: Path) -> Path | None:
         raw_cover = work_dir / "cover_raw.jpg"
