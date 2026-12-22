@@ -27,7 +27,12 @@ async def send_preview(
 ) -> None:
     caption = build_preview_caption(metadata, clip_range=clip_range)
     is_album_or_photo = metadata.content_type == "instagram_post"
-    keyboard = download_confirmation_keyboard(task_id, is_album_or_photo=is_album_or_photo)
+    is_music = metadata.content_type in {"music_track", "music_playlist"}
+    keyboard = download_confirmation_keyboard(
+        task_id,
+        is_album_or_photo=is_album_or_photo,
+        is_music=is_music,
+    )
     if metadata.thumbnail:
         try:
             await message.answer_photo(
@@ -97,10 +102,12 @@ async def send_audio_result(
     file_path: Path,
     metadata: VideoMetadata,
     use_file_uri: bool = False,
+    thumbnail_path: Path | None = None,
 ) -> None:
     caption, extra_description = build_video_caption(metadata)
     audio = _file_uri(file_path) if use_file_uri else FSInputFile(file_path)
     duration = max(1, round(metadata.duration)) if metadata.duration else None
+    thumb = FSInputFile(thumbnail_path) if (thumbnail_path and thumbnail_path.exists()) else None
 
     await bot.send_audio(
         chat_id=chat_id,
@@ -109,6 +116,7 @@ async def send_audio_result(
         title=metadata.title or "Аудиозапись",
         performer=metadata.uploader or None,
         duration=duration,
+        thumbnail=thumb,
         parse_mode=ParseMode.HTML,
     )
     await _send_extra_description(bot, chat_id, extra_description)
@@ -127,7 +135,6 @@ async def send_media_group_result(
 
     caption, extra_description = build_video_caption(metadata)
 
-    # Split carousels > 10 items into chunks of 10 (Telegram media group limit)
     for chunk_start in range(0, len(file_paths), MEDIA_GROUP_LIMIT):
         chunk = file_paths[chunk_start : chunk_start + MEDIA_GROUP_LIMIT]
         media_list: list[InputMediaPhoto | InputMediaVideo] = []

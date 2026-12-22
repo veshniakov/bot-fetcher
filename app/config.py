@@ -14,6 +14,12 @@ def _parse_int(value: str | None, default: int) -> int:
     return int(value)
 
 
+def _parse_optional_int(value: str | None) -> int | None:
+    if value is None or value.strip() == "":
+        return None
+    return int(value.strip())
+
+
 def _parse_bool(value: str | None, default: bool) -> bool:
     if value is None or value.strip() == "":
         return default
@@ -24,6 +30,7 @@ def _parse_bool(value: str | None, default: bool) -> bool:
 class Settings:
     bot_token: str
     admin_user_id: int | None
+    inline_storage_chat_id: int | None
     telegram_api_base_url: str | None
     telegram_local_mode: bool
     max_telegram_upload_mb: int
@@ -50,13 +57,13 @@ class Settings:
 def load_settings() -> Settings:
     load_dotenv()
 
-    admin_raw = os.getenv("ADMIN_USER_ID")
     telegram_api_base_url = (os.getenv("TELEGRAM_API_BASE_URL") or "").strip() or None
     telegram_local_mode = _parse_bool(os.getenv("TELEGRAM_LOCAL_MODE"), False)
 
     return Settings(
         bot_token=os.getenv("BOT_TOKEN", "").strip(),
-        admin_user_id=int(admin_raw) if admin_raw and admin_raw.strip() else None,
+        admin_user_id=_parse_optional_int(os.getenv("ADMIN_USER_ID")),
+        inline_storage_chat_id=_parse_optional_int(os.getenv("INLINE_STORAGE_CHAT_ID")),
         telegram_api_base_url=telegram_api_base_url,
         telegram_local_mode=telegram_local_mode,
         max_telegram_upload_mb=_parse_int(

@@ -74,28 +74,34 @@ def create_router(
     async def id_command(message: Message) -> None:
         if message.from_user is None:
             return
-        await message.answer(f"Ваш Telegram ID: <code>{message.from_user.id}</code>")
+        await message.answer(
+            f"Ваш Telegram ID: <code>{message.from_user.id}</code>\n"
+            f"ID этого чата: <code>{message.chat.id}</code>"
+        )
 
     @router.message(Command("start"))
     async def start_command(message: Message) -> None:
         user_id = message.from_user.id if message.from_user else 0
         reply_markup = None
-        if is_admin(user_id):
+        if is_admin(user_id) and message.chat.type == "private":
             reply_markup = ReplyKeyboardMarkup(
                 keyboard=[[KeyboardButton(text="📊 Статистика")]],
                 resize_keyboard=True,
             )
 
         await message.answer(
-            "👋 <b>Привет!</b> Я помогу скачать видео, фото-карусели или извлечь аудио.\n\n"
-            "📥 <b>Поддерживаются:</b>\n"
-            "• YouTube & YouTube Shorts (включая обрезку по таймкодам!)\n"
-            "• Instagram (Reels, посты, карусели до 20 фото/видео, Stories)\n"
-            "• TikTok (без водяного знака)\n"
-            "• Twitter / X, Reddit, Pinterest, VK Видео\n\n"
-            "Просто отправьте ссылку (или сразу несколько ссылок подряд).\n"
-            "✂️ <b>Обрезка фрагмента:</b> <code>ссылка 1:20-2:45</code>\n"
-            "⚙️ /mode — переключить Быстрый режим (авто-скачивание)",
+            "👋 <b>Привет!</b> Я скачиваю видео, фото-карусели и музыку с обложками.\n\n"
+            "📥 <b>Видео и фото:</b>\n"
+            "• YouTube &amp; Shorts (с обрезкой по таймкодам <code>1:20-2:45</code>)\n"
+            "• Instagram (Reels, посты, карусели до 20 медиа, Stories)\n"
+            "• TikTok (без водяного знака), X/Twitter, Reddit, Pinterest, VK\n\n"
+            "🎧 <b>Музыка (MP3 + обложка и теги):</b>\n"
+            "• Spotify (треки, альбомы, плейлисты)\n"
+            "• Apple Music, SoundCloud, YouTube Music\n\n"
+            "✨ <b>Дополнительно:</b>\n"
+            "• /watch — подписка на новые видео YouTube-каналов\n"
+            "• /mode — Быстрый режим (авто-скачивание)\n"
+            "• Групповые чаты (/groupmode) и Inline (<code>@multifetcher_bot ссылка</code>)",
             reply_markup=reply_markup,
         )
 
@@ -103,29 +109,26 @@ def create_router(
     async def help_command(message: Message) -> None:
         await message.answer(
             "📖 <b>Как пользоваться ботом:</b>\n\n"
-            "1. Отправьте ссылку на видео или пост.\n"
-            "2. Выберите желаемый формат:\n"
-            "   • <b>🎬 720p HD</b> — быстрый оптимальный стандарт\n"
-            "   • <b>🌟 1080p FHD</b> — максимальное качество\n"
-            "   • <b>📱 480p</b> — компактный размер\n"
-            "   • <b>🎵 Аудио (MP3)</b> — только звук с тегами\n\n"
-            "✂️ <b>Обрезка по таймкодам (YouTube и др.):</b>\n"
-            "Добавьте интервал рядом со ссылкой, например:\n"
-            "<code>https://youtu.be/... 1:20-2:45</code>\n"
-            "Бот скачает и вырежет только нужный фрагмент.\n\n"
-            "📦 <b>Пакетная очередь:</b>\n"
-            "Можно отправить сразу до 5 ссылок в одном сообщении или подряд — бот обработает их по очереди.\n\n"
-            "⚡ <b>Быстрый режим (/mode):</b>\n"
-            "Короткие ролики (до 5 мин), карусели и фрагменты по таймкоду скачиваются сразу без кнопок.\n\n"
-            "🚀 <i>Загрузка файлов до 2000 МБ благодаря локальному Telegram Bot API Server!</i>"
+            "1. Отправьте ссылку на видео, пост или трек (можно до 5 ссылок подряд).\n"
+            "2. Выберите формат: <b>720p / 1080p / 480p / MP3</b>.\n\n"
+            "✂️ <b>Обрезка по таймкодам:</b>\n"
+            "<code>https://youtu.be/... 1:20-2:45</code> — скачает только выбранный фрагмент.\n\n"
+            "🎧 <b>Музыка и плейлисты:</b>\n"
+            "Кидайте ссылки из <b>Spotify, Apple Music, SoundCloud, YouTube Music</b> — бот пришлёт MP3 с обложкой и ID3-тегами (до 15 треков в плейлисте).\n\n"
+            "📡 <b>Подписки на YouTube:</b>\n"
+            "• <code>/watch @handle</code> — подписаться на канал\n"
+            "• /subscriptions — управлять подписками и авто-скачиванием\n\n"
+            "💬 <b>Группы и Inline:</b>\n"
+            "• Добавьте бота в группу — он сам превращает ссылки в видео (настройка: /groupmode).\n"
+            "• В любом чате введите <code>@multifetcher_bot &lt;ссылка&gt;</code>.\n\n"
+            "⚡ /mode — переключить Быстрый режим."
         )
 
     @router.message(Command("mode"))
     async def mode_command(message: Message) -> None:
         if message.from_user is None:
             return
-        user_id = message.from_user.id
-        is_quick = await user_settings.is_quick_mode(user_id)
+        is_quick = await user_settings.is_quick_mode(message.from_user.id)
         await message.answer(
             _mode_status_text(is_quick),
             reply_markup=mode_settings_keyboard(is_quick),
@@ -146,19 +149,23 @@ def create_router(
             except TelegramBadRequest:
                 pass
 
+    @router.callback_query(F.data == "noop")
+    async def noop_callback(callback: CallbackQuery) -> None:
+        await callback.answer("Загрузка ещё идёт, подождите немного...")
+
     @router.message(Command("stats"))
     async def stats_command(message: Message) -> None:
         if message.from_user is None or not is_admin(message.from_user.id):
             return
         await _show_stats(message, stats, store, settings)
 
-    @router.message(F.text == "📊 Статистика")
+    @router.message(F.chat.type == "private", F.text == "📊 Статистика")
     async def stats_text_handler(message: Message) -> None:
         if message.from_user is None or not is_admin(message.from_user.id):
             return
         await _show_stats(message, stats, store, settings)
 
-    @router.message(F.text)
+    @router.message(F.chat.type == "private", F.text)
     async def link_message(message: Message, bot: Bot) -> None:
         if message.from_user is None:
             return
@@ -184,7 +191,6 @@ def create_router(
             )
             return
 
-        # Automatically drop any stale unconfirmed preview tasks for this user
         stale_tasks = await store.cancel_waiting_tasks(user_id)
         for stale in stale_tasks:
             try:
@@ -192,7 +198,6 @@ def create_router(
             except Exception:
                 logger.debug("Failed to cleanup stale task workdir %s", stale.task_id)
 
-        # Single URL supports optional clip range (e.g. "https://youtu.be/... 1:20-2:45")
         clip_range = _extract_clip_range(text) if len(urls) == 1 else None
         is_batch = len(urls) > 1
         available_slots = settings.max_user_queue_size - active_count
@@ -259,6 +264,8 @@ def create_router(
 
         if target == "audio":
             format_label = "аудио (MP3)"
+        elif target == "music":
+            format_label = "музыки (MP3)"
         elif target == "post":
             format_label = "публикации"
         else:
@@ -341,7 +348,6 @@ async def _process_single_url(
         try:
             metadata = await downloader.get_metadata(url)
         except Exception as meta_exc:
-            # Avoid redundant retry if downloader is already InstagramPostDownloader
             if (
                 task.platform == "Instagram"
                 and task.content_type != "instagram_story"
@@ -367,19 +373,27 @@ async def _process_single_url(
         )
 
         is_quick = await user_settings.is_quick_mode(user_id)
+        is_music_track = task.content_type == "music_track"
         is_auto_downloadable = (
             force_auto_download
             or bool(clip_range)
+            or is_music_track
             or (metadata.duration is not None and metadata.duration <= 300)
             or (task.content_type == "instagram_post")
         )
         if (is_quick or force_auto_download) and is_auto_downloadable:
             label = "📦 <b>Очередь:</b>" if force_auto_download else "⚡ <b>Быстрый режим:</b>"
             status_msg = await message.answer(f"{label} начинаю скачивание...")
+            if task.content_type in {"music_track", "music_playlist"}:
+                auto_target = "music"
+            elif task.content_type == "instagram_post":
+                auto_target = "post"
+            else:
+                auto_target = "720"
             await execute_download_flow(
                 bot=bot,
                 task=task,
-                target="post" if task.content_type == "instagram_post" else "720",
+                target=auto_target,
                 status_message=status_msg,
                 store=store,
                 settings=settings,
@@ -430,7 +444,7 @@ async def _show_stats(
 def _mode_status_text(is_quick: bool) -> str:
     status_str = "⚡ <b>Быстрый (Quick Mode)</b>" if is_quick else "📋 <b>Обычный (с превью)</b>"
     desc = (
-        "Короткие ролики (до 5 минут), карусели и фрагменты по таймкоду скачиваются автоматически."
+        "Короткие ролики (до 5 минут), карусели, музыкальные треки и фрагменты по таймкоду скачиваются автоматически."
         if is_quick
         else "Для каждой ссылки показывается превью с возможностью выбора качества и аудио."
     )
@@ -451,7 +465,6 @@ def _extract_urls(text: str, limit: int = 5) -> list[str]:
 
 
 def _extract_clip_range(text: str) -> tuple[int, int] | None:
-    # Remove URLs before searching for timestamps like "1:20-2:45"
     without_urls = URL_PATTERN.sub(" ", text)
     match = CLIP_RANGE_PATTERN.search(without_urls)
     if not match:

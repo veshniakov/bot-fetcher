@@ -3,7 +3,29 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 
-def download_confirmation_keyboard(task_id: str, is_album_or_photo: bool = False) -> InlineKeyboardMarkup:
+def download_confirmation_keyboard(
+    task_id: str,
+    *,
+    is_album_or_photo: bool = False,
+    is_music: bool = False,
+) -> InlineKeyboardMarkup:
+    if is_music:
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="🎵 Скачать MP3",
+                        callback_data=f"dl:{task_id}:music",
+                    ),
+                ],
+                [
+                    InlineKeyboardButton(
+                        text="❌ Отмена",
+                        callback_data=f"cancel_download:{task_id}",
+                    ),
+                ],
+            ]
+        )
     if is_album_or_photo:
         return InlineKeyboardMarkup(
             inline_keyboard=[

@@ -34,6 +34,21 @@ def build_preview_caption(
         lines.extend(["", "Скачать эту публикацию?"])
         return "\n".join(lines)
 
+    if metadata.content_type in {"music_track", "music_playlist"}:
+        header = "🎧 <b>Нашёл плейлист/альбом:</b>" if metadata.content_type == "music_playlist" else "🎵 <b>Нашёл трек:</b>"
+        lines = [header, ""]
+        if metadata.title:
+            lines.append(f"<b>Название:</b> {escape(metadata.title)}")
+        if metadata.uploader:
+            lines.append(f"<b>Исполнитель:</b> {escape(metadata.uploader)}")
+        if metadata.platform:
+            lines.append(f"<b>Источник:</b> {escape(metadata.platform)}")
+        duration = format_duration(metadata.duration)
+        if duration:
+            lines.append(f"<b>Длительность:</b> {escape(duration)}")
+        lines.extend(["", "Скачать в MP3 с обложкой и тегами?"])
+        return "\n".join(lines)
+
     lines = ["<b>Нашёл видео:</b>", ""]
     if metadata.title:
         lines.append(f"<b>Название:</b> {escape(metadata.title)}")

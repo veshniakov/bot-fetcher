@@ -23,6 +23,7 @@ from app.tasks import (
 from downloader.base import DownloadError, InstagramAuthError
 from downloader.instagram_post_downloader import InstagramPostDownloader
 from downloader.instagram_story_downloader import InstagramStoryDownloader
+from downloader.music_downloader import MusicDownloader
 from downloader.ytdlp_downloader import YtDlpDownloader
 from storage.paths import file_size, remove_task_work_dir
 from telegram.sender import (
@@ -39,7 +40,7 @@ from video.probe import probe_video
 logger = logging.getLogger(__name__)
 
 DOWNLOAD_FAILED_MESSAGE = (
-    "Не удалось получить видео. Возможно, ссылка приватная или сервис временно ограничил доступ."
+    "Не удалось получить медиа. Возможно, ссылка приватная или сервис временно ограничил доступ."
 )
 TOO_LARGE_MESSAGE = (
     "Не удалось подобрать версию видео, которая помещается в лимит Telegram Bot API Server."
@@ -54,6 +55,8 @@ INSTAGRAM_ADMIN_AUTH_MESSAGE = (
 
 
 def downloader_for_task(settings: Settings, task: PendingTask):
+    if task.content_type in {"music_track", "music_playlist"}:
+        return MusicDownloader(settings, task.platform, task.content_type)
     if task.content_type == "instagram_story":
         return InstagramStoryDownloader(settings)
     if task.content_type == "instagram_post":
@@ -85,6 +88,19 @@ async def execute_download_flow(
             await reporter.start()
 
         try:
+            if target == "music" or task.content_type in {"music_track", "music_playlist"}:
+                await _handle_music_download(
+                    bot=bot,
+                    task=task,
+                    work_dir=work_dir,
+                    status_message=status_message,
+                    reporter=reporter,
+                    store=store,
+                    settings=settings,
+                    stats=stats,
+                )
+                return
+
             if target == "audio":
                 await _handle_audio_download(
                     bot=bot,
@@ -194,6 +210,51 @@ async def execute_download_flow(
         finally:
             if reporter:
                 await reporter.stop()
+
+
+async def _handle_music_download(
+    *,
+    bot: Bot,
+    task: PendingTask,
+    work_dir: Path,
+    status_message: Message | None,
+    reporter: DownloadProgressReporter | None,
+    store: PendingTaskStore,
+    settings: Settings,
+    stats: StatsManager,
+) -> None:
+    if status_message:
+        await safe_edit_text(status_message, f"🎵 <b>Скачиваю музыку ({task.platform})...</b>")
+
+    music_dl = MusicDownloader(settings, task.platform, task.content_type)
+    tracks = await music_dl.download_tracks(
+        task.url,
+        work_dir,
+        progress_hook=reporter.ytdlp_hook if reporter else None,
+    )
+    if reporter:
+        await reporter.stop()
+
+    await store.set_status(task.task_id, SENDING)
+    total = len(tracks)
+    for idx, t in enumerate(tracks, 1):
+        if status_message and total > 1:
+            await safe_edit_text(status_message, f"📤 <b>Отправка трека {idx}/{total}...</b>")
+        elif status_message:
+            await safe_edit_text(status_message, "📤 <b>Отправка аудио в Telegram...</b>")
+        await send_audio_result(
+            bot,
+            chat_id=task.chat_id,
+            file_path=t.audio_path,
+            metadata=t.metadata,
+            use_file_uri=settings.telegram_local_mode,
+            thumbnail_path=t.thumbnail_path,
+        )
+
+    await stats.increment_downloads()
+    if status_message:
+        await safe_delete_message(status_message)
+    await remove_task(task, store, settings, COMPLETED)
 
 
 async def _handle_audio_download(

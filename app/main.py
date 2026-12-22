@@ -12,8 +12,15 @@ from aiogram.enums import ParseMode
 from aiogram.types import BotCommand
 
 from app.config import load_settings
+from app.group_router import GroupSettingsManager, create_group_router
+from app.inline_router import create_inline_router
 from app.router import create_router
 from app.stats import StatsManager
+from app.subscriptions import (
+    SubscriptionsManager,
+    create_subscriptions_router,
+    subscriptions_poll_loop,
+)
 from app.tasks import PendingTaskStore
 from app.user_settings import UserSettingsManager
 from storage.cleanup import cleanup_old_work_files, cleanup_pending_tasks_loop
@@ -70,28 +77,38 @@ async def main() -> None:
     dispatcher = Dispatcher()
     store = PendingTaskStore()
     download_semaphore = asyncio.Semaphore(settings.max_concurrent_downloads)
-    stats_manager = StatsManager(settings.workdir.parent / "stats.json")
-    user_settings = UserSettingsManager(settings.workdir.parent / "user_settings.json")
+    data_root = settings.workdir.parent
+    stats_manager = StatsManager(data_root / "stats.json")
+    user_settings = UserSettingsManager(data_root / "user_settings.json")
+    group_settings = GroupSettingsManager(data_root / "group_settings.json")
+    subs_manager = SubscriptionsManager(data_root / "subscriptions.json")
 
+    dispatcher.include_router(create_subscriptions_router(settings, subs_manager))
     dispatcher.include_router(
-        create_router(
-            settings,
-            store,
-            download_semaphore,
-            stats_manager,
-            user_settings,
-        )
+        create_group_router(settings, store, download_semaphore, stats_manager, group_settings)
+    )
+    dispatcher.include_router(create_inline_router(settings, download_semaphore, stats_manager))
+    dispatcher.include_router(
+        create_router(settings, store, download_semaphore, stats_manager, user_settings)
     )
 
     cleanup_task = asyncio.create_task(cleanup_pending_tasks_loop(settings, store))
+    subs_task = asyncio.create_task(
+        subscriptions_poll_loop(
+            bot, settings, subs_manager, store, stats_manager, download_semaphore
+        )
+    )
 
     try:
         await bot.set_my_commands(
             [
                 BotCommand(command="start", description="Начать работу"),
-                BotCommand(command="help", description="Помощь"),
+                BotCommand(command="help", description="Помощь и возможности"),
                 BotCommand(command="mode", description="Режим скачивания (Обычный/Быстрый)"),
-                BotCommand(command="id", description="Показать Telegram ID"),
+                BotCommand(command="watch", description="Подписаться на YouTube-канал"),
+                BotCommand(command="subscriptions", description="Мои YouTube-подписки"),
+                BotCommand(command="groupmode", description="Настройки для группового чата"),
+                BotCommand(command="id", description="Показать ID пользователя и чата"),
                 BotCommand(command="stats", description="Статистика (только админ)"),
             ]
         )
@@ -101,11 +118,12 @@ async def main() -> None:
             allowed_updates=dispatcher.resolve_used_update_types(),
         )
     finally:
-        cleanup_task.cancel()
-        try:
-            await cleanup_task
-        except asyncio.CancelledError:
-            pass
+        for bg in (cleanup_task, subs_task):
+            bg.cancel()
+            try:
+                await bg
+            except asyncio.CancelledError:
+                pass
         await bot.session.close()
 
 
