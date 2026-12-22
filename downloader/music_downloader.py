@@ -85,6 +85,8 @@ class MusicDownloader:
             return self._parse_spotify(url)
         if self.platform == "Apple Music":
             return self._parse_apple_music(url)
+        if self.platform == "Shazam":
+            return self._parse_shazam(url)
         return self._parse_ytdlp_music(url)
 
     def _get_metadata_sync(self, url: str) -> VideoMetadata:
@@ -239,6 +241,40 @@ class MusicDownloader:
             artist = by_match.group(2).strip()
         elif " — " in clean:
             parts = clean.split(" — ", 1)
+            track_title, artist = parts[0].strip(), parts[1].strip()
+
+        track = MusicTrack(
+            title=track_title,
+            artist=artist,
+            album=None,
+            duration=None,
+            cover_url=cover_url,
+            source_url=url,
+        )
+        return track_title, artist, cover_url, [track]
+
+    def _parse_shazam(self, url: str) -> tuple[str, str | None, str | None, list[MusicTrack]]:
+        session = cffi_requests.Session(impersonate="chrome", proxies=self._proxies())
+        resp = session.get(url, timeout=15, allow_redirects=True)
+        resp.raise_for_status()
+        text = resp.text
+
+        title_m = re.search(r"<title>(.*?)</title>", text, re.S)
+        og_img_m = re.search(r'property="og:image"\s+content="([^"]+)"', text)
+        cover_url = og_img_m.group(1) if og_img_m else None
+
+        raw_title = html_lib.unescape(title_m.group(1)).strip("\u200e \n\r\t") if title_m else ""
+        # Example: "Судно (Борис Рыжий) - Molchat Doma: Song Lyrics, Music Videos & Concerts"
+        clean = re.sub(r":\s*Song Lyrics.*$", "", raw_title, flags=re.I)
+        clean = re.sub(r"\s*[|—–-]\s*Shazam\s*$", "", clean, flags=re.I).strip()
+
+        artist: str | None = None
+        track_title = clean or "Shazam Track"
+        if " - " in clean:
+            parts = clean.rsplit(" - ", 1)
+            track_title, artist = parts[0].strip(), parts[1].strip()
+        elif " — " in clean:
+            parts = clean.rsplit(" — ", 1)
             track_title, artist = parts[0].strip(), parts[1].strip()
 
         track = MusicTrack(

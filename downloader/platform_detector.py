@@ -9,7 +9,7 @@ from downloader.base import InvalidUrlError, UnsupportedStoryUrlError, Unsupport
 SUPPORTED_MESSAGE = (
     "Поддерживаются: YouTube, YouTube Shorts, Instagram (Reels, посты, карусели, Stories), "
     "TikTok, Twitter (X), Reddit, Pinterest, VK Видео, "
-    "а также музыка из Spotify, Apple Music, SoundCloud и YouTube Music."
+    "а также музыка из Spotify, Apple Music, Shazam, SoundCloud и YouTube Music."
 )
 
 
@@ -67,6 +67,10 @@ def detect_platform(url: str) -> DetectedPlatform:
     # 4. Apple Music
     if domain == "music.apple.com":
         return DetectedPlatform(url, "Apple Music", "music_track", domain)
+
+    # 4b. Shazam
+    if domain in {"shazam.com", "m.shazam.com"}:
+        return DetectedPlatform(url, "Shazam", "music_track", domain)
 
     # 5. SoundCloud
     if _is_soundcloud_domain(domain):
