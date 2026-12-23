@@ -110,6 +110,7 @@ class YtDlpDownloader:
     ) -> dict[str, Any]:
         import yt_dlp
 
+        _clear_poisoned_ffmpeg_cache()
         options = self._options(
             download=download,
             work_dir=work_dir,
@@ -154,6 +155,7 @@ class YtDlpDownloader:
     ) -> dict[str, Any]:
         import yt_dlp
 
+        _clear_poisoned_ffmpeg_cache()
         options = self._audio_options(
             work_dir=work_dir,
             use_cookies=use_cookies,
@@ -197,6 +199,7 @@ class YtDlpDownloader:
             "noprogress": True,
             "noplaylist": True,
             "skip_download": not download,
+            "ffmpeg_location": "/usr/bin",
             "cachedir": str(self.settings.cache_dir),
             "retries": 3,
             "fragment_retries": 3,
@@ -267,6 +270,7 @@ class YtDlpDownloader:
             "no_warnings": True,
             "noprogress": True,
             "noplaylist": True,
+            "ffmpeg_location": "/usr/bin",
             "cachedir": str(self.settings.cache_dir),
             "retries": 3,
             "fragment_retries": 3,
@@ -360,3 +364,15 @@ def _youtube_extractor_args() -> dict[str, dict[str, list[str]]]:
             "base_url": ["http://bgutil-provider:4416"],
         },
     }
+
+
+def _clear_poisoned_ffmpeg_cache() -> None:
+    """Prevent yt-dlp from permanently caching a transient ffmpeg probe failure."""
+    try:
+        from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+
+        poisoned = [k for k, v in FFmpegPostProcessor._version_cache.items() if k is not None and not v]
+        for key in poisoned:
+            FFmpegPostProcessor._version_cache.pop(key, None)
+    except Exception:
+        pass

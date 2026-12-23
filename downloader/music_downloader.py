@@ -17,7 +17,7 @@ from curl_cffi import requests as cffi_requests
 
 from app.config import Settings
 from downloader.base import DownloadError, MetadataError, UnsupportedUrlError
-from downloader.ytdlp_downloader import _youtube_extractor_args
+from downloader.ytdlp_downloader import _clear_poisoned_ffmpeg_cache, _youtube_extractor_args
 from video.metadata import VideoMetadata
 
 logger = logging.getLogger(__name__)
@@ -536,6 +536,7 @@ class MusicDownloader:
     ) -> Path:
         import yt_dlp
 
+        _clear_poisoned_ffmpeg_cache()
         if track.yandex_track_id and self.settings.yandex_music_token:
             direct_mp3 = self._download_yandex_direct(track.yandex_track_id, work_dir)
             if direct_mp3 is not None:
@@ -559,6 +560,7 @@ class MusicDownloader:
                 "no_warnings": True,
                 "noprogress": True,
                 "noplaylist": True,
+                "ffmpeg_location": "/usr/bin",
                 "cachedir": str(self.settings.cache_dir),
                 "retries": 2,
                 "socket_timeout": 30,
